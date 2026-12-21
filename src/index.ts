@@ -1,6 +1,8 @@
 import 'dotenv/config';
 import { Telegraf, Context } from 'telegraf';
 import { loadConfig } from './config.js';
+import { logger, setLogLevel } from './utils/logger.js';
+import { startHealthHeartbeat } from './utils/health-heartbeat.js';
 import { RiftapiAdapter } from './infrastructure/apis/riftapi.adapter.js';
 import { RiftcodexAdapter } from './infrastructure/apis/riftcodex.adapter.js';
 import { RiftboundV2Adapter } from './infrastructure/apis/riftbound-v2.adapter.js';
@@ -20,6 +22,7 @@ import { createStartCommand } from './bot/commands/start.js';
 import { createHelpCommand } from './bot/commands/help.js';
 import { createCardCommand } from './bot/commands/card.js';
 import { createRandomCommand } from './bot/commands/random.js';
+import { createSetsCommand } from './bot/commands/sets.js';
 import { createEventsCommand } from './bot/commands/events.js';
 import { createMytableCommand } from './bot/commands/mytable.js';
 import { createNewCommand } from './bot/commands/new.js';
@@ -32,10 +35,8 @@ import { createCardActionHandler } from './bot/actions/callbacks.js';
 import { createNewActionHandler } from './bot/actions/new-callback.js';
 import { createEventActionHandler } from './bot/actions/event-callback.js';
 import { createEventNavigationContext } from './bot/state/event-navigation-context.js';
-import {
-  createLocationPickupHandler,
-  createNexusUsernamePickupHandler,
-} from './bot/handlers/location-pickup.js';
+import { createSetupFlow } from './bot/state/setup-flow.js';
+import { createSetupPickupRouter } from './bot/handlers/location-pickup.js';
 import { openDatabase } from './infrastructure/persistence/open-database.js';
 import { SqliteUserSettingsRepository } from './infrastructure/persistence/sqlite-user-settings-repository.js';
 import { SqliteEventWatchRepository } from './infrastructure/persistence/sqlite-event-watch-repository.js';
@@ -60,6 +61,7 @@ function buildCardRepository(config: ReturnType<typeof loadConfig>): ICardReposi
 
 async function main() {
   const config = loadConfig();
+  setLogLevel(config.logLevel);
   const cardRepository = buildCardRepository(config);
 
   // New events and live data are read directly from Riot. Numeric UVS
@@ -82,6 +84,7 @@ async function main() {
     numMiles: config.eventsRadiusKm * KM_PER_MILE,
   };
   const eventNavigationContext = createEventNavigationContext();
+  const setupFlow = createSetupFlow();
 
   const bot = new Telegraf(config.telegramBotToken);
 
@@ -89,6 +92,7 @@ async function main() {
   const db = openDatabase(config.userSettingsDbPath);
   const userSettingsRepository: IUserSettingsRepository =
     new SqliteUserSettingsRepository(db);
+  const stopHeartbeat = startHealthHeartbeat(db);
 
   // Event watch repository
   const eventWatchRepository: IEventWatchRepository =
@@ -105,8 +109,6 @@ async function main() {
     telegramId: number,
     notification: { body: string; eventId: EventId; revision: string; canStop: boolean },
   ): Promise<void> => {
-    // Watcher text includes upstream player names. Send it as plain text so
-    // a name containing Telegram markup cannot break delivery.
     const buttons = [[
       { text: '\uD83D\uDCC5 View event', callback_data: `event:${encodeEventId(notification.eventId)}` },
     ]];
@@ -119,11 +121,19 @@ async function main() {
       reply_markup: { inline_keyboard: buttons },
     });
   };
+  const notifyAdmin = config.adminTelegramIds.length > 0
+    ? async (message: string): Promise<void> => {
+        await Promise.allSettled(
+          config.adminTelegramIds.map((adminId) => bot.telegram.sendMessage(adminId, message)),
+        );
+      }
+    : undefined;
   const eventWatcher = createEventWatcher({
     watchRepository: eventWatchRepository,
     eventRepository,
     defaultLocation,
     notify,
+    ...(notifyAdmin ? { notifyAdmin } : {}),
     intervalMs: config.nexusWatcherIntervalMs,
   });
   const watchManager = createEventWatchManager({
@@ -133,7 +143,7 @@ async function main() {
     ...(config.nexusWatcherEnabled ? {
       onWatchChanged: () => {
         eventWatcher.tick().catch((error) => {
-          console.error('[event-watcher] immediate watch poll failed', error);
+          logger.error('[event-watcher] immediate watch poll failed', { error: String(error) });
         });
       },
     } : {}),
@@ -144,11 +154,11 @@ async function main() {
     const user = userId(ctx);
 
     if (ctx.message && 'text' in ctx.message && typeof ctx.message.text === 'string') {
-      console.log(`[${ts}] user=${user} text="${ctx.message.text.slice(0, 120)}"`);
+      logger.info(`[${ts}] user=${user} text="${ctx.message.text.slice(0, 120)}"`);
     } else if (ctx.callbackQuery && 'data' in ctx.callbackQuery) {
-      console.log(`[${ts}] user=${user} callback=${ctx.callbackQuery.data}`);
+      logger.info(`[${ts}] user=${user} callback=${ctx.callbackQuery.data}`);
     } else if (ctx.inlineQuery) {
-      console.log(`[${ts}] user=${user} inline="${ctx.inlineQuery.query.slice(0, 120)}"`);
+      logger.info(`[${ts}] user=${user} inline="${ctx.inlineQuery.query.slice(0, 120)}"`);
     }
 
     return next();
@@ -161,6 +171,7 @@ async function main() {
     { command: 'help', description: 'Full command list and examples' },
     { command: 'card', description: 'Look up a card by name or ID' },
     { command: 'random', description: 'Get a random card' },
+    { command: 'sets', description: 'List available card sets' },
     { command: 'events', description: 'Upcoming events near your saved location' },
     { command: 'watching', description: 'See and manage your active event watch' },
     { command: 'mytable', description: 'See your current Riot event pairing' },
@@ -172,10 +183,12 @@ async function main() {
   bot.command('help', createHelpCommand());
   bot.command('card', createCardCommand({ cardRepository }));
   bot.command('random', createRandomCommand({ cardRepository }));
+  bot.command('sets', createSetsCommand({ cardRepository }));
   bot.command(
     'events',
     createEventsCommand({
       eventNavigationContext,
+      setupFlow,
       eventRepository,
       eventListingRepository,
       userSettingsRepository,
@@ -193,6 +206,7 @@ async function main() {
       eventRepository: riotEvents,
       eventListingRepository: riotEvents,
       defaultLocation,
+      setupFlow,
     }),
   );
   bot.command('new', createNewCommand({ cardRepository }));
@@ -213,22 +227,19 @@ async function main() {
 
   bot.on('inline_query', createInlineQueryHandler({ cardRepository }));
 
-  bot.on(
-    'message',
-    createLocationPickupHandler({
+  // Single injected setup-pickup router that always calls next() when unhandled.
+  bot.use(
+    createSetupPickupRouter({
+      setupFlow,
       userSettingsRepository,
       defaultRadiusKm: config.eventsRadiusKm,
     }),
-  );
-  bot.on(
-    'text',
-    createNexusUsernamePickupHandler({ userSettingsRepository }),
   );
 
   bot.action(/^card:(.+)$/, createCardActionHandler({ cardRepository }));
   bot.action('new:show-all', createNewActionHandler({ cardRepository }));
   bot.action(
-    /^(event:.+|watch:.+|wps:.+|wpr:.+|admin:stop:\d+:.+)$/,
+    /^(event:.+|watch:.+|wps:.+|wpr:.+|mst:.+|admin:stop:\d+:.+)$/,
     createEventActionHandler({
       eventNavigationContext,
       eventRepository,
@@ -242,15 +253,14 @@ async function main() {
   );
 
   // Start the background watcher BEFORE launch: telegraf's launch()
-  // awaits the long-polling loop, which never resolves, so anything
-  // after `await bot.launch()` never runs. The watcher was silently
-  // never starting — the root cause of "watch not notifying".
+  // awaits the long-polling loop, which never resolves.
   if (config.nexusWatcherEnabled) {
     eventWatcher.start();
   }
 
   const shutdown = (signal: NodeJS.Signals): void => {
-    console.log(`Received ${signal}; shutting down`);
+    logger.info(`Received ${signal}; shutting down`);
+    stopHeartbeat();
     eventWatcher.stop();
     bot.stop(signal);
     if (db.open) db.close();
@@ -266,14 +276,14 @@ async function main() {
         port: config.port,
       },
     });
-    console.log(`Bot running in webhook mode on port ${config.port}`);
+    logger.info(`Bot running in webhook mode on port ${config.port}`);
   } else {
     await bot.launch();
-    console.log('Bot running in polling mode');
+    logger.info('Bot running in polling mode');
   }
 }
 
 main().catch((error) => {
-  console.error('Failed to start bot:', error);
+  logger.error('Failed to start bot:', { error: String(error) });
   process.exit(1);
 });

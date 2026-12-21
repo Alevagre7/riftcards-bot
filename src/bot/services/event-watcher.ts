@@ -1,22 +1,28 @@
-// EventWatcher — background service that polls the V2 API for every active
+// EventWatcher — background service that polls event providers for every active
 // event watch and notifies users on pairing changes.
 //
 // Watches are grouped by eventId, so one fresh detail request serves every
-// user watching the same event. Repository observations are revision-guarded:
-// an in-flight poll cannot update or meaningfully notify a newer watch.
+// user watching the same event. Provider failures trigger per-event exponential
+// backoff (eliminating 30s 502 log floods) and rate-limited admin alerts.
 
 import { IEventWatchRepository } from '../../core/ports/event-watch-repository.js';
 import { IEventRepository, EventLocation } from '../../core/ports/event-repository.js';
 import { EventDetail, EventPairing } from '../../core/entities/event-detail.js';
 import type { EventId, RoundId } from '../../core/entities/event-id.js';
+import { logger } from '../../utils/logger.js';
 import {
   detectPairingChange,
   findPairingForWatch,
+  formatWatchResult,
+  getOpponentForWatch,
   pairingToResult,
   ChangeReason,
 } from './event-watcher-diff.js';
 
 const MAX_MISSING_POLLS = 3;
+const MAX_BACKOFF_MS = 15 * 60 * 1000;
+const ADMIN_ALERT_FAILURE_THRESHOLD = 5;
+const ADMIN_ALERT_COOLDOWN_MS = 60 * 60 * 1000;
 
 export interface WatchNotification {
   readonly body: string;
@@ -28,13 +34,15 @@ export interface WatchNotification {
 export interface EventWatcherDeps {
   watchRepository: IEventWatchRepository;
   eventRepository: IEventRepository;
-  // The location used for getEventDetail fetches (same global default
-  // the /events command uses).
   defaultLocation: EventLocation;
   notify: (telegramId: number, notification: WatchNotification) => Promise<void>;
+  notifyAdmin?: (message: string) => Promise<void>;
   intervalMs: number;
   logger?: (message: string, meta?: Record<string, unknown>) => void;
   now?: () => Date;
+  adminAlertThreshold?: number;
+  adminAlertCooldownMs?: number;
+  maxBackoffMs?: number;
 }
 
 export interface EventWatcher {
@@ -43,26 +51,10 @@ export interface EventWatcher {
   tick(): Promise<void>;
 }
 
-function getOpponent(
-  pairing: EventPairing,
-  username: string,
-  registrationId?: number | string,
-): string {
-  const isPlayer1 = registrationId !== undefined
-    ? pairing.player1Id === String(registrationId)
-    : pairing.player1 === username;
-  const opponent = isPlayer1 ? pairing.player2 : pairing.player1;
-  return opponent || 'Bye';
-}
-
-function formatResult(pairing: EventPairing, username: string, registrationId?: number | string): string {
-  switch (pairingToResult(pairing, username, registrationId)) {
-    case 'win': return 'Win';
-    case 'loss': return 'Loss';
-    case 'draw': return 'Draw';
-    case 'bye': return 'Bye';
-    default: return 'not reported';
-  }
+interface EventBackoffState {
+  failures: number;
+  nextRetryAt: number;
+  lastAlertAt: number | null;
 }
 
 function buildNotifyBody(
@@ -73,7 +65,7 @@ function buildNotifyBody(
   round: number | null,
   registrationId?: number | string,
 ): string {
-  const opponent = getOpponent(pairing, username, registrationId);
+  const opponent = getOpponentForWatch(pairing, username, registrationId);
   const lines = [`📡 ${eventName} — ${username}`];
   const hasRoundChange = reasons.some(
     (reason) => reason === 'first-pairing' || reason === 'new-round' || reason === 'round-changed',
@@ -98,8 +90,9 @@ function buildNotifyBody(
     );
   }
   if (hasResultChange) {
+    const resultLabel = formatWatchResult(pairingToResult(pairing, username, registrationId)) ?? 'not reported';
     lines.push(
-      `📝 Round ${round} result: ${formatResult(pairing, username, registrationId)} vs ${opponent}`,
+      `📝 Round ${round} result: ${resultLabel} vs ${opponent}`,
     );
   }
 
@@ -139,10 +132,17 @@ function findRegistrationForWatch(
 }
 
 export function createEventWatcher(deps: EventWatcherDeps): EventWatcher {
-  const log = deps.logger ?? console.error;
+  const logError = deps.logger ?? logger.error;
+  const logDebug = deps.logger ?? logger.debug;
+  const logWarn = deps.logger ?? logger.warn;
   const now = deps.now ?? (() => new Date());
+  const alertThreshold = deps.adminAlertThreshold ?? ADMIN_ALERT_FAILURE_THRESHOLD;
+  const alertCooldownMs = deps.adminAlertCooldownMs ?? ADMIN_ALERT_COOLDOWN_MS;
+  const maxBackoffMs = deps.maxBackoffMs ?? MAX_BACKOFF_MS;
+
   let timer: ReturnType<typeof setInterval> | null = null;
   let inFlight: Promise<void> | null = null;
+  const backoffByEvent = new Map<EventId, EventBackoffState>();
 
   async function notifyAndDelete(
     watch: Awaited<ReturnType<typeof deps.watchRepository.list>>[number],
@@ -170,9 +170,12 @@ export function createEventWatcher(deps: EventWatcherDeps): EventWatcher {
 
   async function runTick(): Promise<void> {
     const watches = await deps.watchRepository.list();
-    if (watches.length === 0) return;
+    if (watches.length === 0) {
+      backoffByEvent.clear();
+      return;
+    }
 
-    log(`[event-watcher] tick — ${watches.length} watch(es)`);
+    logDebug(`[event-watcher] tick — ${watches.length} watch(es)`);
 
     const byEvent = new Map<EventId, typeof watches>();
     for (const watch of watches) {
@@ -181,9 +184,21 @@ export function createEventWatcher(deps: EventWatcherDeps): EventWatcher {
       else byEvent.set(watch.eventId, [watch]);
     }
 
+    // Prune backoff state for events that no longer have active watches.
+    for (const eventId of backoffByEvent.keys()) {
+      if (!byEvent.has(eventId)) backoffByEvent.delete(eventId);
+    }
+
+    const tickTime = now().getTime();
     const results = await Promise.allSettled(
       [...byEvent.entries()].map(async ([eventId, eventWatches]) => {
-        log(`[event-watcher] fetching event ${eventId} (${eventWatches.length} watches)`);
+        const backoff = backoffByEvent.get(eventId);
+        if (backoff && tickTime < backoff.nextRetryAt) {
+          logDebug(`[event-watcher] skipping event ${eventId} (backoff until ${new Date(backoff.nextRetryAt).toISOString()})`);
+          return;
+        }
+
+        logDebug(`[event-watcher] fetching event ${eventId} (${eventWatches.length} watches)`);
 
         let data: EventDetail | null;
         try {
@@ -193,18 +208,49 @@ export function createEventWatcher(deps: EventWatcherDeps): EventWatcher {
             { fresh: true },
           );
         } catch (error: unknown) {
-          log(`[event-watcher] provider error for event ${eventId}; retaining watch`, {
+          const checkedDate = now();
+          const checkedAt = checkedDate.toISOString();
+          const prev = backoffByEvent.get(eventId);
+          const failures = (prev?.failures ?? 0) + 1;
+          const delayMs = Math.min(deps.intervalMs * Math.pow(2, Math.min(failures - 1, 10)), maxBackoffMs);
+          const nextState: EventBackoffState = {
+            failures,
+            nextRetryAt: checkedDate.getTime() + delayMs,
+            lastAlertAt: prev?.lastAlertAt ?? null,
+          };
+          backoffByEvent.set(eventId, nextState);
+
+          logWarn(`[event-watcher] provider error for event ${eventId} (failure #${failures}, next retry in ${Math.round(delayMs / 1000)}s); retaining watch`, {
             error: String(error),
           });
-          const checkedAt = now().toISOString();
+
+          let maxConsecutive = failures;
           for (const watch of eventWatches) {
             await deps.watchRepository.recordObservation(watch.telegramId, watch.revision, {
               kind: 'transient-failure',
               checkedAt,
             });
+            maxConsecutive = Math.max(maxConsecutive, watch.consecutiveFailures + 1);
+          }
+
+          if (
+            deps.notifyAdmin &&
+            maxConsecutive >= alertThreshold &&
+            (nextState.lastAlertAt === null || checkedDate.getTime() - nextState.lastAlertAt >= alertCooldownMs)
+          ) {
+            nextState.lastAlertAt = checkedDate.getTime();
+            const eventName = eventWatches[0]?.eventName ?? String(eventId);
+            await deps.notifyAdmin(
+              `⚠️ Event watcher: ${eventName} (${eventId}) failed ${maxConsecutive} consecutive checks. Last error: ${String(error)}. Retrying with backoff.`,
+            ).catch((alertError) => {
+              logError('[event-watcher] failed to send admin alert', { error: String(alertError) });
+            });
           }
           return;
         }
+
+        // Clear backoff on successful fetch (including 404).
+        backoffByEvent.delete(eventId);
 
         if (data === null) {
           const checkedAt = now().toISOString();
@@ -220,7 +266,7 @@ export function createEventWatcher(deps: EventWatcherDeps): EventWatcher {
                   buildEndedBody(watch.eventName, watch.eventUsername, 'unavailable'),
                 );
               } catch (error: unknown) {
-                log(`[event-watcher] error ending unavailable watch ${watch.telegramId}`, {
+                logError(`[event-watcher] error ending unavailable watch ${watch.telegramId}`, {
                   error: String(error),
                 });
               }
@@ -239,9 +285,6 @@ export function createEventWatcher(deps: EventWatcherDeps): EventWatcher {
               continue;
             }
 
-            // Process known pairings and final results before ending a
-            // completed or dropped watch. A delivery failure leaves the
-            // watch active so the next tick can retry the final result.
             await processWatch(watch, data);
 
             if (data.event.eventStatus === 'COMPLETE') {
@@ -261,7 +304,7 @@ export function createEventWatcher(deps: EventWatcherDeps): EventWatcher {
               continue;
             }
           } catch (error: unknown) {
-            log(`[event-watcher] error processing watch ${watch.telegramId}`, {
+            logError(`[event-watcher] error processing watch ${watch.telegramId}`, {
               error: String(error),
             });
           }
@@ -271,11 +314,11 @@ export function createEventWatcher(deps: EventWatcherDeps): EventWatcher {
 
     for (const result of results) {
       if (result.status === 'rejected') {
-        log('[event-watcher] event processing rejected', { error: String(result.reason) });
+        logError('[event-watcher] event processing rejected', { error: String(result.reason) });
       }
     }
 
-    log('[event-watcher] tick done');
+    logDebug('[event-watcher] tick done');
   }
 
   async function processWatch(
@@ -346,7 +389,9 @@ export function createEventWatcher(deps: EventWatcherDeps): EventWatcher {
         throw notifyError;
       }
 
-      const opponent = getOpponent(pairing, watch.eventUsername, watch.registrationId);
+      // Use displayUsername (not stale watch.eventUsername) so renamed
+      // legacy name-only watches still derive the right opponent.
+      const opponent = getOpponentForWatch(pairing, displayUsername, watch.registrationId);
       await deps.watchRepository.recordObservation(watch.telegramId, watch.revision, {
         kind: 'success',
         checkedAt,
@@ -380,9 +425,9 @@ export function createEventWatcher(deps: EventWatcherDeps): EventWatcher {
   return {
     start(): void {
       if (timer !== null) return;
-      tick().catch((error) => log('[event-watcher] startup tick failed', { error: String(error) }));
+      tick().catch((error) => logError('[event-watcher] startup tick failed', { error: String(error) }));
       timer = setInterval(() => {
-        tick().catch((error) => log('[event-watcher] tick threw unexpectedly', { error: String(error) }));
+        tick().catch((error) => logError('[event-watcher] tick threw unexpectedly', { error: String(error) }));
       }, deps.intervalMs);
     },
 

@@ -1,5 +1,6 @@
 import { NexusTable } from '../../core/entities/nexus-table.js';
 import { escapeHtml } from './card-formatter.js';
+import { buildLocatorUrl } from '../utils/event-callback-codec.js';
 
 function formatEventDate(date: Date, timezone?: string): string {
   try {
@@ -97,8 +98,7 @@ export function formatNexusTable(table: NexusTable): string {
     lines.push('');
     lines.push(
       `PlayRiftbound: ${escapeHtml(
-        table.event.locatorUrl ??
-          `https://events.playriftbound.com/en-US/events/${encodeURIComponent(table.event.id.replace(/^riot:/, ''))}`,
+        table.event.locatorUrl ?? buildLocatorUrl(table.event.id),
       )}`,
     );
   }

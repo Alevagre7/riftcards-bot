@@ -4,6 +4,15 @@ import type { EventId, RoundId } from '../../core/entities/event-id.js';
 const MAX_ID = (1n << 64n) - 1n;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+export const PLAYRIFTBOUND_EVENT_BASE_URL = 'https://events.playriftbound.com/en-US/events';
+export const LEGACY_UVS_EVENT_BASE_URL = 'https://locator.riftbound.uvsgames.com/events';
+
+const OFFICIAL_RIOT_HOSTS = new Set([
+  'events.playriftbound.com',
+  'playriftbound.com',
+  'www.playriftbound.com',
+]);
+
 function decimal(value: string): bigint {
   if (!/^[1-9]\d*$/.test(value)) throw new Error('Invalid event ID');
   const id = BigInt(value);
@@ -97,23 +106,65 @@ export function decodeWatchCallback(data: string): {
   }
 }
 
-/** Accept only official URLs; keep legacy IDs distinct from Riot IDs. */
+export function storeSelectionCallback(eventId: EventId): string {
+  if (typeof eventId !== 'string' || !eventId.startsWith('riot:')) {
+    throw new Error('Store selection requires a Riot event ID');
+  }
+  return checked(`mst:${encodeEventId(eventId).slice(1)}`);
+}
+
+export function decodeStoreSelectionCallback(data: string): EventId | null {
+  const match = /^mst:([0-9a-z]+)$/.exec(data);
+  if (!match) return null;
+  try {
+    return `riot:${fromBase36(match[1]!)}`;
+  } catch {
+    return null;
+  }
+}
+
+/** Build the canonical official Locator URL for a Riot or legacy UVS event ID. */
+export function buildLocatorUrl(eventId: EventId | string): string {
+  if (typeof eventId === 'number') {
+    return `${LEGACY_UVS_EVENT_BASE_URL}/${eventId}`;
+  }
+  const raw = eventId.startsWith('riot:') ? eventId.slice('riot:'.length) : eventId;
+  return `${PLAYRIFTBOUND_EVENT_BASE_URL}/${encodeURIComponent(raw)}`;
+}
+
+/** Accept only official HTTPS URLs (and bare decimal IDs); keep legacy IDs distinct from Riot IDs. */
 export function parseEventReference(value: string): EventId | null {
-  if (/^[1-9]\d*$/.test(value)) {
+  const trimmed = value.trim();
+  if (/^[1-9]\d*$/.test(trimmed)) {
     try {
-      decimal(value);
-      return Number.isSafeInteger(Number(value)) ? Number(value) : `riot:${value}`;
+      decimal(trimmed);
+      return Number.isSafeInteger(Number(trimmed)) ? Number(trimmed) : `riot:${trimmed}`;
     } catch { return null; }
   }
   try {
-    const url = new URL(value);
-    if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+    const url = new URL(trimmed);
+    if (url.protocol !== 'https:') return null;
     if (url.username || url.password || url.port) return null;
-    if (url.hostname === 'events.playriftbound.com') {
-      const match = /^\/(?:[a-z]{2}-[A-Z]{2}\/)?events\/([1-9]\d*)\/?$/.exec(url.pathname);
-      return match ? `riot:${decimal(match[1]!).toString()}` : null;
+    const hostname = url.hostname.toLowerCase();
+    if (OFFICIAL_RIOT_HOSTS.has(hostname)) {
+      const pathMatch = /^\/(?:[a-z]{2}-[A-Z]{2}\/)?events\/([1-9]\d*)\/?$/.exec(url.pathname);
+      if (pathMatch) {
+        return `riot:${decimal(pathMatch[1]!).toString()}`;
+      }
+      const queryCandidate =
+        url.searchParams.get('eventId') ??
+        url.searchParams.get('tournamentId') ??
+        url.searchParams.get('id');
+      if (
+        queryCandidate &&
+        /^\/(?:[a-z]{2}-[A-Z]{2}\/)?events\/?$/.test(url.pathname) &&
+        /^[1-9]\d*$/.test(queryCandidate)
+      ) {
+        return `riot:${decimal(queryCandidate).toString()}`;
+      }
+      return null;
     }
-    if (url.hostname === 'locator.riftbound.uvsgames.com') {
+    if (hostname === 'locator.riftbound.uvsgames.com') {
       const match = /^\/events\/([1-9]\d*)\/?$/.exec(url.pathname);
       return match && Number.isSafeInteger(Number(match[1])) ? Number(match[1]) : null;
     }

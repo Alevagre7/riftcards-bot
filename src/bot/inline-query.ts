@@ -20,6 +20,7 @@ import type { InlineQueryResult } from '@telegraf/types';
 import { ICardRepository } from '../core/ports/card-repository.js';
 import { Card } from '../core/entities/card.js';
 import { formatVersionLabel } from './formatters/card-label.js';
+import { escapeHtml } from './formatters/card-formatter.js';
 import { toTelegramCardImageUrl } from './utils/telegram-card-image-url.js';
 import { levenshtein } from '../utils/levenshtein.js';
 
@@ -69,13 +70,6 @@ function resultForCard(card: Card): InlineQueryResult {
   };
 }
 
-function escapeHtml(s: string): string {
-  return s
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
-}
-
 export function createInlineQueryHandler(deps: InlineQueryDeps) {
   return async (ctx: Context) => {
     if (!ctx.inlineQuery) return;
@@ -87,7 +81,7 @@ export function createInlineQueryHandler(deps: InlineQueryDeps) {
     }
 
     try {
-      // Fetch more than the cap so the re-rank has room to work.
+      // Request up to Telegram's inline result cap and re-rank by Levenshtein distance.
       const result = await deps.cardRepository.searchCards({
         query,
         limit: RESULT_CAP,

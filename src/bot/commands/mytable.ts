@@ -8,7 +8,9 @@ import { IEventListingRepository } from '../../core/ports/event-listing-reposito
 import { INexusTableRepository, NexusTableStoreLookup } from '../../core/ports/nexus-table-repository.js';
 import { IUserSettingsRepository } from '../../core/ports/user-settings-repository.js';
 import { formatNexusTable } from '../formatters/nexus-table-formatter.js';
-import { setupFlow } from '../state/setup-flow.js';
+import type { SetupFlow } from '../state/setup-flow.js';
+import { parseEventReference } from '../utils/event-callback-codec.js';
+import { storeLookupFromEvent } from '../utils/store-lookup.js';
 import { stripCommand } from '../utils/strip-command.js';
 import { NEXUS_USERNAME_RE } from '../utils/nexus-username.js';
 
@@ -19,6 +21,7 @@ export interface MytableCommandDeps {
   /** Passed alongside the Riot event repository used by the table adapter. */
   eventListingRepository: IEventListingRepository;
   defaultLocation: EventLocation;
+  setupFlow: SetupFlow;
 }
 
 type MytableAction = 'show' | 'set' | 'clear' | 'store' | 'clearStore' | 'event';
@@ -28,12 +31,6 @@ interface ParsedArguments {
   readonly value: string;
   readonly extra: string;
 }
-
-const OFFICIAL_EVENT_HOSTS = new Set([
-  'playriftbound.com',
-  'www.playriftbound.com',
-  'events.playriftbound.com',
-]);
 
 function parseArguments(rawArgs: string): ParsedArguments {
   const args = rawArgs.trim();
@@ -62,70 +59,12 @@ function parseArguments(rawArgs: string): ParsedArguments {
   return { action: 'show', value: args, extra: '' };
 }
 
-function parseOfficialEventUrl(rawValue: string): EventId | null {
-  let url: URL;
-  try {
-    url = new URL(rawValue);
-  } catch {
-    return null;
-  }
-  if (url.protocol !== 'https:' || !OFFICIAL_EVENT_HOSTS.has(url.hostname.toLowerCase())) {
-    return null;
-  }
-
-  const candidates = [
-    ...url.pathname.split('/').filter(Boolean).reverse(),
-    url.searchParams.get('eventId') ?? '',
-    url.searchParams.get('tournamentId') ?? '',
-    url.searchParams.get('id') ?? '',
-  ];
-  const rawId = candidates.find((candidate) => /^\d{6,}$/.test(candidate));
-  return rawId ? `riot:${rawId}` : null;
-}
-
-function isValidTimezone(value: string): boolean {
-  try {
-    new Intl.DateTimeFormat('en', { timeZone: value }).format(new Date(0));
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function storeLookupFromEvent(event: Event, requestedTimezone?: string): NexusTableStoreLookup {
-  const organizerId = String(event.store.id);
-  if (!/^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(organizerId)) {
-    throw new MytableLookupError(
-      'This official event did not include a Riot organizer ID, so it cannot be saved as a /mytable store.',
-    );
-  }
-  if (!Number.isFinite(event.store.latitude) || !Number.isFinite(event.store.longitude)) {
-    throw new MytableLookupError(
-      'This official event did not include store coordinates, so it cannot be saved for /mytable.',
-    );
-  }
-
-  const timezone = requestedTimezone ?? event.store.timezone ?? event.timezone ?? 'UTC';
-  if (!isValidTimezone(timezone)) {
-    throw new MytableLookupError(
-      `"${timezone}" is not a valid IANA timezone. Example: Europe/Madrid.`,
-    );
-  }
-  return {
-    organizerId,
-    name: event.store.name,
-    latitude: event.store.latitude,
-    longitude: event.store.longitude,
-    timezone,
-  };
-}
-
 async function getEventFromOfficialUrl(
   deps: MytableCommandDeps,
   rawUrl: string,
 ): Promise<{ eventId: EventId; event: Event } | null> {
-  const eventId = parseOfficialEventUrl(rawUrl);
-  if (eventId == null) return null;
+  const eventId = parseEventReference(rawUrl);
+  if (typeof eventId !== 'string') return null;
   const event = await deps.eventRepository.getEventById(eventId, deps.defaultLocation);
   return event == null ? null : { eventId, event };
 }
@@ -189,7 +128,7 @@ export function createMytableCommand(deps: MytableCommandDeps) {
         );
         return;
       }
-      setupFlow.start(userId, 'mytable-set-username');
+      deps.setupFlow.start(userId, 'mytable-set-username');
       await ctx.reply(
         'Send me your Riot display name or Riot ID in the form name#tag (or /cancel to abort).',
         Markup.removeKeyboard(),
@@ -203,7 +142,7 @@ export function createMytableCommand(deps: MytableCommandDeps) {
         return;
       }
       await deps.userSettingsRepository.clearNexusUsername(userId);
-      setupFlow.cancel(userId);
+      deps.setupFlow.cancel(userId);
       await ctx.reply(
         'Your saved player name was cleared. Your selected store stays saved; use /mytable clearstore to forget it.',
         Markup.removeKeyboard(),
@@ -234,7 +173,7 @@ export function createMytableCommand(deps: MytableCommandDeps) {
       }
       const store = storeLookupFromEvent(resolved.event, requestedTimezone || undefined);
       await deps.userSettingsRepository.setMytableStore(userId, store);
-      setupFlow.cancel(userId);
+      deps.setupFlow.cancel(userId);
       const timezoneNote =
         requestedTimezone == null && resolved.event.store.timezone == null
           ? ' No store timezone was available, so UTC is selected. Include an IANA timezone if that is not the store\'s local timezone.'
@@ -252,7 +191,7 @@ export function createMytableCommand(deps: MytableCommandDeps) {
         return;
       }
       await deps.userSettingsRepository.clearMytableStore(userId);
-      setupFlow.cancel(userId);
+      deps.setupFlow.cancel(userId);
       await ctx.reply('Your selected /mytable store was forgotten.', Markup.removeKeyboard());
       return;
     }

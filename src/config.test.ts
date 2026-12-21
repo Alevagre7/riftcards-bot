@@ -46,4 +46,11 @@ describe('loadConfig', () => {
     expect(() => loadConfig()).toThrow();
   });
 
+  it('defaults LOG_LEVEL to info and validates supported levels', () => {
+    expect(loadConfig().logLevel).toBe('info');
+    vi.stubEnv('LOG_LEVEL', 'debug');
+    expect(loadConfig().logLevel).toBe('debug');
+    vi.stubEnv('LOG_LEVEL', 'verbose');
+    expect(() => loadConfig()).toThrow();
+  });
 });

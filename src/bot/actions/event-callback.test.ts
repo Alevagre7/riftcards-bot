@@ -1,4 +1,4 @@
-import { encodeEventId, encodeRoundId, watchSelectionCallback, decodeWatchCallback } from '../utils/event-callback-codec.js';
+import { encodeEventId, encodeRoundId, watchSelectionCallback, decodeWatchCallback, storeSelectionCallback } from '../utils/event-callback-codec.js';
 import { describe, expect, it, vi } from 'vitest';
 import { Context } from 'telegraf';
 import { createEventActionHandler } from './event-callback.js';
@@ -251,5 +251,58 @@ describe('Riot event navigation and player selection', () => {
     Object.assign(group, { chat: { id: -10, type: 'group' } });
     await handler(group);
     expect(group.reply).toHaveBeenCalledWith('Watch management is available in a private chat with me.');
+  });
+
+  it('saves the event organizer as the user mytable store via mst: callback', async () => {
+    const organizerId = 'b6e5c1f0-2233-4a55-8666-123456789abc';
+    const data: EventDetail = {
+      ...riotDetail(),
+      event: {
+        ...event,
+        id: eventId,
+        timezone: 'Europe/Madrid',
+        store: { id: organizerId, name: 'Jupiter Juegos', fullAddress: 'Seville', latitude: 37.39, longitude: -5.99, timezone: 'Europe/Madrid', country: 'ES' },
+      },
+    };
+    const userSettingsRepository: IUserSettingsRepository = {
+      getLocation: vi.fn().mockResolvedValue(null),
+      setLocation: vi.fn(),
+      clearLocation: vi.fn(),
+      getNexusUsername: vi.fn(),
+      setNexusUsername: vi.fn(),
+      clearNexusUsername: vi.fn(),
+      getMytableStore: vi.fn().mockResolvedValue(null),
+      setMytableStore: vi.fn().mockResolvedValue(undefined),
+      clearMytableStore: vi.fn(),
+    };
+    const eventRepository: IEventRepository = {
+      getEventById: vi.fn(),
+      getEventRegistrations: vi.fn(),
+      getEventMatches: vi.fn(),
+      getEventStandings: vi.fn(),
+      getEventDetail: vi.fn().mockResolvedValue(data),
+    };
+    const handler = createEventActionHandler({
+      eventRepository,
+      eventListingRepository: { getEvents: vi.fn() },
+      watchManager: watchManager(),
+      userSettingsRepository,
+      eventNavigationContext: createEventNavigationContext(),
+      defaultLocation: { latitude: 0, longitude: 0, numMiles: 25 },
+      daysAhead: 7,
+      adminTelegramIds: [],
+    });
+
+    const ctx = makeContext(storeSelectionCallback(eventId));
+    await handler(ctx);
+
+    expect(userSettingsRepository.setMytableStore).toHaveBeenCalledWith(7, {
+      organizerId,
+      name: 'Jupiter Juegos',
+      latitude: 37.39,
+      longitude: -5.99,
+      timezone: 'Europe/Madrid',
+    });
+    expect(ctx.reply).toHaveBeenCalledWith(expect.stringContaining('Saved Jupiter Juegos'));
   });
 });

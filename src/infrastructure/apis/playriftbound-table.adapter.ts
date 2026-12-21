@@ -11,6 +11,7 @@ import {
   INexusTableRepository,
 } from '../../core/ports/nexus-table-repository.js';
 import { kmToMiles } from '../../utils/units.js';
+import { buildLocatorUrl } from '../../bot/utils/event-callback-codec.js';
 
 const STORE_SEARCH_RADIUS_KM = 1;
 
@@ -197,9 +198,7 @@ function blankTable(username: string): NexusTable {
 }
 
 function officialEventUrl(event: Event): string {
-  if (event.locatorUrl) return event.locatorUrl;
-  const id = typeof event.id === 'string' ? event.id.replace(/^riot:/, '') : String(event.id);
-  return `https://events.playriftbound.com/en-US/events/${encodeURIComponent(id)}`;
+  return event.locatorUrl ?? buildLocatorUrl(event.id);
 }
 
 function buildTable(

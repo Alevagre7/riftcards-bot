@@ -14,23 +14,23 @@ RUN npm run build
 FROM node:22-alpine
 WORKDIR /app
 ENV NODE_ENV=production
-EXPOSE 8080
 
 COPY package*.json ./
 RUN npm ci --omit=dev
 
 COPY --from=build /app/dist ./dist
 
+# Ensure the non-root node user owns the app directory and default /data mount point.
+RUN mkdir -p /data && chown -R node:node /app /data
+
 # The bot persists per-user settings to a SQLite file at /data
-# (see ADR-0006). Declaring /data as a volume is self-documenting:
-# it tells Docker the path is meant to outlive the container, and
-# `docker run` without an explicit -v creates an anonymous volume
-# so the SQLite file is not silently lost on container restart.
-# Production deployments should mount a named volume here, e.g.
+# (see ADR-0006). Production deployments should mount a named volume here, e.g.
 # `-v riftbot-data:/data`.
 VOLUME ["/data"]
 
+USER node
+
 HEALTHCHECK --interval=60s --timeout=10s --start-period=30s --retries=3 \
-  CMD node -e "process.exit(0)"
+  CMD ["node", "dist/healthcheck.js"]
 
 CMD ["node", "dist/index.js"]

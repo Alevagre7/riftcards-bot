@@ -1,34 +1,15 @@
 import type { InlineKeyboardButton } from '@telegraf/types/markup.js';
 import { escapeHtml } from './card-formatter.js';
+import { formatWatchResult } from '../services/event-watcher-diff.js';
 import {
   statusLiveState,
   WatchStatus,
 } from '../services/event-watch-manager.js';
+import { formatRelative } from '../utils/format-relative.js';
 
 export interface EventWatchMessage {
   readonly body: string;
   readonly buttons: InlineKeyboardButton[][];
-}
-
-function formatRelative(iso: string | null, now: Date): string {
-  if (!iso) return 'never';
-  const diffSec = Math.max(0, Math.floor((now.getTime() - new Date(iso).getTime()) / 1000));
-  if (diffSec < 60) return `${diffSec}s ago`;
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.floor(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  return `${Math.floor(diffHr / 24)}d ago`;
-}
-
-function formatResult(result: WatchStatus['watch']['lastSeenResult']): string | null {
-  switch (result) {
-    case 'win': return 'Win';
-    case 'loss': return 'Loss';
-    case 'draw': return 'Draw';
-    case 'bye': return 'Bye';
-    default: return null;
-  }
 }
 
 export function formatEventWatchStatus(
@@ -59,14 +40,14 @@ export function formatEventWatchStatus(
       const table = live.table == null ? 'unknown' : String(live.table);
       const opponent = live.opponent ?? 'not assigned';
       lines.push(`🎲 Round ${round} · Table ${table} · vs ${escapeHtml(opponent)}`);
-      const result = formatResult(live.result);
+      const result = formatWatchResult(live.result);
       if (result) lines.push(`📝 Result: ${result}`);
       break;
     }
   }
 
-  lines.push(`Last change: ${formatRelative(watch.updatedAt, now)}`);
-  lines.push(`Last checked: ${formatRelative(watch.lastCheckedAt, now)}`);
+  lines.push(`Last change: ${formatRelative(watch.updatedAt, now, 'never')}`);
+  lines.push(`Last checked: ${formatRelative(watch.lastCheckedAt, now, 'never')}`);
   if (status.refreshError) lines.push('⚠️ Refresh could not reach the event right now.');
 
   return {

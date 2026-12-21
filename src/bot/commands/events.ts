@@ -7,7 +7,7 @@ import { IUserSettingsRepository } from '../../core/ports/user-settings-reposito
 import { IEventWatchManager } from '../services/event-watch-manager.js';
 import { formatEventList } from '../formatters/event-list-formatter.js';
 import { formatEventDetail, EventWatchDetailState } from '../formatters/event-detail-formatter.js';
-import { setupFlow } from '../state/setup-flow.js';
+import type { SetupFlow } from '../state/setup-flow.js';
 import type { IEventNavigationContext } from '../state/event-navigation-context.js';
 import { parseEventReference } from '../utils/event-callback-codec.js';
 import { stripCommand } from '../utils/strip-command.js';
@@ -42,6 +42,7 @@ export interface EventsCommandDeps {
   eventListingRepository: IEventListingRepository;
   userSettingsRepository: IUserSettingsRepository;
   eventNavigationContext: IEventNavigationContext;
+  setupFlow?: SetupFlow;
   // The global location fallback. When the user has not configured
   // their own location, the /events command uses this so the bot
   // still has a useful default behaviour. The radius here is in
@@ -156,29 +157,16 @@ export async function renderEventDetail(
   const userId = ctx.from?.id;
   const location = await resolveEventLocation(userId, deps);
 
-  // Fetch event + registrations in parallel
-  const [event, registrations] = await Promise.all([
-    deps.eventRepository.getEventById(id, location),
-    deps.eventRepository.getEventRegistrations(id, location).catch((err) => {
-      console.error(`[Events] Failed to fetch registrations for event ${id}:`, err);
-      return 'unavailable' as const;
-    }),
-  ]);
-
-  if (!event) {
+  // Single-call detail fetch: Riot's detail bundle supplies event metadata,
+  // registrations, and current round state together (see ADR-0009 / ADR-0010).
+  const detail = await deps.eventRepository.getEventDetail(id, location);
+  if (!detail) {
     await ctx.reply('Event not found.');
     return;
   }
 
-  // Determine if the event has started via the detail bundle
-  // (detail endpoint failure must not break the detail page)
-  let isStarted: boolean | undefined;
-  try {
-    const detail = await deps.eventRepository.getEventDetail(event.id, location);
-    isStarted = detail?.currentRound != null ? true : false;
-  } catch {
-    // Detail failure → isStarted stays undefined (show everything)
-  }
+  const { event, registrations } = detail;
+  const isStarted = detail.currentRound != null;
 
   let watchState: EventWatchDetailState | undefined;
   if (ctx.chat?.type === 'private' && userId != null && deps.watchManager) {
@@ -194,7 +182,7 @@ export async function renderEventDetail(
   const showBackToList = deps.eventNavigationContext.shouldShowBackToList(userId, id);
   const result = formatEventDetail(event, registrations, {
     privateChat: ctx.chat?.type === 'private',
-    ...(isStarted !== undefined ? { isStarted } : {}),
+    isStarted,
     showBackToList,
     ...(watchState ? { watchState } : {}),
   });
@@ -274,7 +262,10 @@ export async function renderEventsPage(
 // Subcommand parser
 // ---------------------------------------------------------------------------
 
-type EventsAction = 'show' | 'set' | 'clear' | 'usage' | 'event-id';
+type EventsAction = 'show' | 'set' | 'radius' | 'clear' | 'usage' | 'event-id';
+
+const MIN_RADIUS_KM = 5;
+const MAX_RADIUS_KM = 500;
 
 // EVENT_ID_THRESHOLD disambiguates `/events <N>` between a days
 // window (small N) and a direct event lookup (large N). V2 event
@@ -285,6 +276,7 @@ function parseAction(rawArgs: string): EventsAction {
   const arg = rawArgs.trim().toLowerCase();
   if (arg === '') return 'show';
   if (arg === 'set' || arg.startsWith('set ')) return 'set';
+  if (arg === 'radius' || arg.startsWith('radius ')) return 'radius';
   if (arg === 'clear') return 'clear';
   // Locator URL → direct event lookup (debug path).
   if (parseEventReference(rawArgs.trim()) !== null && !/^\d+$/.test(arg)) {
@@ -323,10 +315,11 @@ export function createEventsCommand(deps: EventsCommandDeps) {
       await ctx.reply(
         'Usage:\n' +
           '/events \u2014 upcoming events at your location (default 7 days)\n' +
-          '/events &lt;N&gt; \u2014 upcoming events in the next N days\n' +
-          '/events &lt;id&gt; \u2014 show a specific event by id (debug)\n' +
-          '/events &lt;locator-url&gt; \u2014 show an event from its official link\n' +
+          '/events <N> \u2014 upcoming events in the next N days\n' +
+          '/events <id> \u2014 show a specific event by id (debug)\n' +
+          '/events <locator-url> \u2014 show an event from its official link\n' +
           '/events set \u2014 share your location (or use the Share button)\n' +
+          '/events radius <km> \u2014 set your search radius (5\u2013500 km)\n' +
           '/events clear \u2014 forget your saved location',
       );
       return;
@@ -345,6 +338,34 @@ export function createEventsCommand(deps: EventsCommandDeps) {
       return;
     }
 
+    if (action === 'radius') {
+      const userId = ctx.from?.id;
+      if (userId == null) {
+        await ctx.reply('Could not identify your account. Please try again.');
+        return;
+      }
+      const rest = rawArgs.trim().slice('radius'.length).trim();
+      const parsedKm = /^\d+(?:\.\d+)?$/.test(rest) ? Number(rest) : NaN;
+      if (!Number.isFinite(parsedKm) || parsedKm < MIN_RADIUS_KM || parsedKm > MAX_RADIUS_KM) {
+        await ctx.reply(
+          `Please provide a radius between ${MIN_RADIUS_KM} and ${MAX_RADIUS_KM} km. Example: /events radius 50`,
+        );
+        return;
+      }
+      const existing = await deps.userSettingsRepository.getLocation(userId);
+      if (!existing) {
+        await ctx.reply('Set your location first with /events set before changing your search radius.');
+        return;
+      }
+      await deps.userSettingsRepository.setLocation(userId, {
+        latitude: existing.latitude,
+        longitude: existing.longitude,
+        radiusKm: parsedKm,
+      });
+      await ctx.reply(`Search radius saved as ${parsedKm} km. Use /events to browse nearby events.`);
+      return;
+    }
+
     if (action === 'set') {
       const rest = rawArgs.trim().slice(3).trim(); // strip the leading "set"
       if (rest === '') {
@@ -357,7 +378,7 @@ export function createEventsCommand(deps: EventsCommandDeps) {
         await ctx.reply('Send a location pin or tap the button below.', keyboard);
         const userId = ctx.from?.id;
         if (userId != null) {
-          setupFlow.start(userId, 'events-set-location');
+          deps.setupFlow?.start(userId, 'events-set-location');
         }
         return;
       }
@@ -385,7 +406,7 @@ export function createEventsCommand(deps: EventsCommandDeps) {
       }
       // Cancel any in-flight pin flow so a stray pin the user sends later
       // doesn't overwrite the freshly-saved inline coords.
-      setupFlow.cancel(userId);
+      deps.setupFlow?.cancel(userId);
       await deps.userSettingsRepository.setLocation(userId, {
         latitude,
         longitude,
@@ -401,7 +422,7 @@ export function createEventsCommand(deps: EventsCommandDeps) {
       const userId = ctx.from?.id;
       if (userId != null) {
         await deps.userSettingsRepository.clearLocation(userId);
-        setupFlow.cancel(userId);
+        deps.setupFlow?.cancel(userId);
         await ctx.reply('Your saved location has been forgotten.', Markup.removeKeyboard());
       } else {
         await ctx.reply('Could not identify your account. Please try again.');

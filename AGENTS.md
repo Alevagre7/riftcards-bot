@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-Telegram bot for Riftbound TCG card lookup, event listings, and inline queries. Built with Telegraf (Telegram Bot API framework), TypeScript, and SQLite. Part of the `riftbound-tcg` stack alongside a Go API server (`riftapi`), a one-shot scraper, and an Ofelia scheduler sidecar.
+Telegram bot for Riftbound TCG card lookup, event listings, and inline queries. Built with Telegraf (Telegram Bot API framework), TypeScript, and SQLite. Part of the `riftbound-tcg` stack alongside a Go API server (`riftapi`), a one-shot scraper, and a `riftapi-scheduler` sidecar.
 
 ---
 
@@ -91,7 +91,7 @@ npm test          # vitest — auto-discovers **/*.test.ts
 cd /home/avalenzuela/code/riftbound-tcg
 docker compose build riftbot          # Build just the bot image
 docker compose up -d riftbot          # Recreate bot container
-docker compose up -d                  # Start full stack (riftapi, riftbot, ofelia)
+docker compose up -d                  # Start full stack (riftapi, riftbot, riftapi-scheduler)
 docker compose logs -f riftbot        # Tail bot logs
 ```
 
@@ -235,11 +235,11 @@ export function formatEventList(
 
 ### State Management
 
-In-memory, TTL-based, non-persistent. Only one flow kind: `events-set-location`.
+In-memory, TTL-based, bounded, non-persistent (`BoundedTtlMap`). Constructed and injected from `src/index.ts` (no global singleton). Flow kinds: `events-set-location` and `mytable-set-username`.
 
 ```typescript
-// setup-flow.ts — singleton, Map<telegramId, FlowEntry> with 5-min TTL
-export const setupFlow = new SetupFlow();  // start(), consume(), cancel()
+// setup-flow.ts — injected instance backed by BoundedTtlMap (5-min TTL)
+const setupFlow = createSetupFlow();  // start(), peek(), consume(), cancel()
 ```
 
 Bot restart abandons pending flows (acceptable — user retries).

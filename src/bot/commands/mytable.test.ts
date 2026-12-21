@@ -6,7 +6,7 @@ import { IEventListingRepository } from '../../core/ports/event-listing-reposito
 import { IEventRepository } from '../../core/ports/event-repository.js';
 import { INexusTableRepository } from '../../core/ports/nexus-table-repository.js';
 import { IUserSettingsRepository } from '../../core/ports/user-settings-repository.js';
-import { setupFlow } from '../state/setup-flow.js';
+import { createSetupFlow, type SetupFlow } from '../state/setup-flow.js';
 import { createMytableCommand } from './mytable.js';
 
 const USER_ID = 876;
@@ -74,6 +74,7 @@ function context(text: string): Context {
 }
 
 function harness() {
+  const setupFlow = createSetupFlow();
   const userSettingsRepository: IUserSettingsRepository = {
     getLocation: vi.fn().mockResolvedValue(null),
     setLocation: vi.fn().mockResolvedValue(undefined),
@@ -102,9 +103,11 @@ function harness() {
     eventRepository,
     eventListingRepository,
     defaultLocation: { latitude: 37.39, longitude: -5.99, numMiles: 25 },
+    setupFlow,
   });
   return {
     handler,
+    setupFlow,
     userSettingsRepository,
     nexusTableRepository,
     eventRepository,
@@ -122,10 +125,6 @@ const savedStore = {
 };
 
 describe('/mytable command', () => {
-  beforeEach(() => {
-    setupFlow.cancel(USER_ID);
-  });
-
   it('accepts `/mytable <name#tag>` and keeps the one-off name out of settings', async () => {
     const deps = harness();
     vi.mocked(deps.userSettingsRepository.getMytableStore).mockResolvedValue(savedStore);
@@ -185,7 +184,7 @@ describe('/mytable command', () => {
     const deps = harness();
     await deps.handler(context('/mytable set'));
 
-    expect(setupFlow.consume(USER_ID)).toBe('mytable-set-username');
+    expect(deps.setupFlow.consume(USER_ID)).toBe('mytable-set-username');
   });
 
   it('clears the player name but keeps the selected store', async () => {

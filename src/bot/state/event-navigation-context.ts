@@ -1,8 +1,10 @@
 import type { EventListing } from '../../core/entities/event-listing.js';
 import type { EventId } from '../../core/entities/event-id.js';
+import { BoundedTtlMap } from '../../utils/bounded-ttl-map.js';
 
 const EVENT_LIST_TTL_MS = 5 * 60 * 1000;
 const DIRECT_ORIGIN_TTL_MS = 30 * 60 * 1000;
+const DEFAULT_MAX_USERS = 1000;
 
 export interface EventListNavigationContext {
   readonly events: readonly EventListing[];
@@ -21,16 +23,24 @@ export interface IEventNavigationContext {
   shouldShowBackToList(telegramUserId: number | undefined, eventId: EventId): boolean;
 }
 
-interface ListEntry {
-  readonly context: EventListNavigationContext;
-  readonly expiresAt: number;
-}
-
 class EventNavigationContext implements IEventNavigationContext {
-  private readonly listContexts = new Map<number, ListEntry>();
-  private readonly directOrigins = new Map<number, Map<EventId, number>>();
+  private readonly listContexts: BoundedTtlMap<number, EventListNavigationContext>;
+  private readonly directOrigins: BoundedTtlMap<number, BoundedTtlMap<EventId, true>>;
+  private readonly clock: () => number;
 
-  public constructor(private readonly clock: () => number = Date.now) {}
+  public constructor(clock: () => number = Date.now, maxUsers: number = DEFAULT_MAX_USERS) {
+    this.clock = clock;
+    this.listContexts = new BoundedTtlMap<number, EventListNavigationContext>({
+      maxSize: maxUsers,
+      defaultTtlMs: EVENT_LIST_TTL_MS,
+      clock,
+    });
+    this.directOrigins = new BoundedTtlMap<number, BoundedTtlMap<EventId, true>>({
+      maxSize: maxUsers,
+      defaultTtlMs: DIRECT_ORIGIN_TTL_MS,
+      clock,
+    });
+  }
 
   public rememberEventList(
     telegramUserId: number | undefined,
@@ -38,24 +48,12 @@ class EventNavigationContext implements IEventNavigationContext {
     daysAhead: number,
   ): void {
     if (telegramUserId === undefined) return;
-
-    this.listContexts.set(telegramUserId, {
-      context: { events, daysAhead },
-      expiresAt: this.clock() + EVENT_LIST_TTL_MS,
-    });
+    this.listContexts.set(telegramUserId, { events, daysAhead });
   }
 
   public getEventList(telegramUserId: number | undefined): EventListNavigationContext | null {
     if (telegramUserId === undefined) return null;
-
-    const entry = this.listContexts.get(telegramUserId);
-    if (!entry) return null;
-    if (this.clock() >= entry.expiresAt) {
-      this.listContexts.delete(telegramUserId);
-      return null;
-    }
-
-    return entry.context;
+    return this.listContexts.get(telegramUserId) ?? null;
   }
 
   public openEventDirectly(telegramUserId: number | undefined, eventId: EventId): void {
@@ -65,10 +63,15 @@ class EventNavigationContext implements IEventNavigationContext {
 
     let userOrigins = this.directOrigins.get(telegramUserId);
     if (!userOrigins) {
-      userOrigins = new Map<EventId, number>();
-      this.directOrigins.set(telegramUserId, userOrigins);
+      userOrigins = new BoundedTtlMap<EventId, true>({
+        maxSize: 50,
+        defaultTtlMs: DIRECT_ORIGIN_TTL_MS,
+        clock: this.clock,
+      });
     }
-    userOrigins.set(eventId, this.clock() + DIRECT_ORIGIN_TTL_MS);
+    userOrigins.set(eventId, true);
+    // Refresh outer TTL so active direct-origin lookups stay alive.
+    this.directOrigins.set(telegramUserId, userOrigins);
   }
 
   public openEventFromList(telegramUserId: number | undefined, eventId: EventId): void {
@@ -91,10 +94,8 @@ class EventNavigationContext implements IEventNavigationContext {
     const userOrigins = this.directOrigins.get(telegramUserId);
     if (!userOrigins) return true;
 
-    const expiresAt = userOrigins.get(eventId);
-    if (expiresAt === undefined) return true;
-    if (this.clock() >= expiresAt) {
-      userOrigins.delete(eventId);
+    const isDirect = userOrigins.get(eventId);
+    if (isDirect === undefined) {
       if (userOrigins.size === 0) {
         this.directOrigins.delete(telegramUserId);
       }
@@ -105,6 +106,9 @@ class EventNavigationContext implements IEventNavigationContext {
   }
 }
 
-export function createEventNavigationContext(clock: () => number = Date.now): IEventNavigationContext {
-  return new EventNavigationContext(clock);
+export function createEventNavigationContext(
+  clock: () => number = Date.now,
+  maxUsers: number = DEFAULT_MAX_USERS,
+): IEventNavigationContext {
+  return new EventNavigationContext(clock, maxUsers);
 }

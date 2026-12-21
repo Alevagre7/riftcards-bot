@@ -18,13 +18,15 @@ describe('createHelpCommand', () => {
     const text = getReplyText(ctx);
     expect(text).toContain('/card');
     expect(text).toContain('Ahri');
-    expect(text).toContain('ven-21');
+    expect(text).toContain('ogn-011');
+    expect(text).not.toContain('ven-21');
   });
 
-  it('renders /random', async () => {
+  it('renders /random and /sets', async () => {
     const ctx = makeCtx();
     await createHelpCommand()(ctx);
     expect(getReplyText(ctx)).toContain('/random');
+    expect(getReplyText(ctx)).toContain('/sets');
   });
 
   it('renders /events with subcommands and watch flow', async () => {
@@ -34,6 +36,7 @@ describe('createHelpCommand', () => {
     expect(text).toContain('/events');
     expect(text).toContain('/events 14');
     expect(text).toContain('/events set');
+    expect(text).toContain('/events radius');
     expect(text).toContain('/events clear');
     expect(text).not.toContain('/events unwatch');
     expect(text).toContain('/watching');

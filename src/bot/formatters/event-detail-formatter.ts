@@ -2,7 +2,8 @@ import type { InlineKeyboardButton } from '@telegraf/types/markup.js';
 import { Event } from '../../core/entities/event.js';
 import { EventRegistration } from '../../core/entities/event-registration.js';
 import { escapeHtml } from './card-formatter.js';
-import { encodeEventId } from '../utils/event-callback-codec.js';
+import { buildLocatorUrl, encodeEventId, storeSelectionCallback } from '../utils/event-callback-codec.js';
+import { canSaveEventStore } from '../utils/store-lookup.js';
 import { joinTelegramLines } from '../utils/telegram-text.js';
 
 // ---------------------------------------------------------------------------
@@ -157,10 +158,8 @@ export function formatEventDetail(
     }
   }
 
-  // Locator page (synthesized — the V2 API has no locator URL field)
-  const locatorUrl = event.locatorUrl ?? (typeof event.id === 'string'
-    ? `https://events.playriftbound.com/en-US/events/${event.id.slice(5)}`
-    : `https://locator.riftbound.uvsgames.com/events/${event.id}`);
+  // Locator page (synthesized when the upstream omits a URL)
+  const locatorUrl = event.locatorUrl ?? buildLocatorUrl(event.id);
   lines.push(`\uD83D\uDD17 <a href="${locatorUrl}">${locatorUrl}</a>`);
 
   // Build buttons using the numeric event id for callback data
@@ -195,6 +194,12 @@ export function formatEventDetail(
         buttons.push([{ text: '\uD83D\uDC41 Watch', callback_data: `event:${encodeEventId(event.id)}:watch:start` }]);
         break;
     }
+  }
+
+  if (options?.privateChat === true && typeof event.id === 'string' && canSaveEventStore(event)) {
+    buttons.push([
+      { text: '\uD83C\uDFEA Set as my store', callback_data: storeSelectionCallback(event.id) },
+    ]);
   }
 
   if (event.supportsTracking === false) {

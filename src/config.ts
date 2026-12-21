@@ -28,6 +28,7 @@ const configSchema = z.object({
   riftcodexBaseUrl: z.string().url().optional(),
 
   nodeEnv: z.enum(['development', 'production']).default('development'),
+  logLevel: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
   port: z.coerce.number().int().min(1).max(65535).default(8080),
   webhookUrl: z.string().url().optional(),
 
@@ -86,6 +87,7 @@ export function loadConfig(): Config {
     riftapiBaseUrl: process.env['RIFTAPI_BASE_URL'],
     riftcodexBaseUrl: process.env['RIFTCODEX_BASE_URL'],
     nodeEnv: process.env['NODE_ENV'],
+    logLevel: process.env['LOG_LEVEL'],
     port: process.env['PORT'],
     webhookUrl: process.env['WEBHOOK_URL'],
     apiTimeoutMs: process.env['API_TIMEOUT_MS'],

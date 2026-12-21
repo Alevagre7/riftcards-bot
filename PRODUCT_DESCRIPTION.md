@@ -34,7 +34,7 @@ Hexagonal architecture (Ports & Adapters) ensures API providers can be swapped w
 │                    ↓ Implemented by Adapters                 │
 ├─────────────────────────────────────────────────────────────┤
 │                    Infrastructure                            │
-│  (RiftapiAdapter, RiftboundV2Adapter, RiftfoundEventsAdapter) │
+│  (RiftapiAdapter, PlayRiftboundAdapter, RiftboundV2Adapter)  │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -46,10 +46,12 @@ Hexagonal architecture (Ports & Adapters) ensures API providers can be swapped w
 
 | Command | Description |
 |---------|-------------|
-| `/card <name or ID>` | Look up a card by name or ID (e.g. `ogn-011` or `ogn-011/298`). Shows image + name; ambiguous names show clickable print choices. |
-| `/random` | Get a random card image + name. |
-| `/events` | List upcoming Riftbound events near the configured location (next 7 days, configurable radius), with detail, standings, rounds, and watch flows. |
-| `/mytable` | Look up and save a Nexus pairing username. |
+| `/card <name or ID>` | Look up a card by name or ID (e.g. `ogn-011` or `ogn-011/298`). Shows image + name + `Details` button; ambiguous names show clickable print choices. |
+| `/random` | Get a random card image + name + `Details` button. |
+| `/sets` | List available card sets with card counts and release dates. |
+| `/events` | List upcoming Riftbound events near your saved location, with `/events set`, `/events radius <km>`, `/events clear`, detail, standings, rounds, `Set as my store`, and watch flows. |
+| `/watching` | See and manage your active event watch. |
+| `/mytable` | Look up your current Riot event pairing and manage your saved Riot player name and store. |
 | `/new` | Show cards updated during the current UTC day. |
 | `/admin` | List and stop active event watches for configured admins. |
 
@@ -83,21 +85,13 @@ Type `@RiftCardsBot <card name>` in any chat to search cards inline. Selecting a
 | `GET /cards/tcgplayer/{id}` | Get card by TCGplayer product ID |
 | `GET /index/card-names` | Get all card names (random card) |
 
-### 2. Events — Riftfound + official V2 APIs
-- **List primary**: `https://www.riftfound.com/api`
-- **Detail/live fallback and source of truth**: `https://api.riftbound.uvsgames.com/api/v2`
+### 2. Events — PlayRiftbound GraphQL (primary) + legacy UVS V2 API
+- **Primary**: `https://events.playriftbound.com` (`playriftbound.adapter.ts`, `playriftbound-client.ts`, `playriftbound-mapper.ts`)
+- **Table pairings**: `playriftbound-table.adapter.ts`
+- **Legacy UVS read-only**: `https://api.riftbound.uvsgames.com/api/v2` (`riftbound-v2.adapter.ts` for legacy numeric event references only; Riot failures never fall back)
+- **Provider router**: `provider-event-repository.ts`
 - **Auth**: None (public)
-- **Adapters**: `riftfound-events.adapter.ts` and `riftbound-v2.adapter.ts`
-- **Ports**: `IEventListingRepository` and `IEventRepository`
-
-**Used endpoint:**
-| Endpoint | Use |
-|----------|-----|
-| `GET /api/v2/events/` | Search official events by location, date range, and game |
-
-**Parameters**: The V2 listing uses `start_date_after`, `start_date_before`,
-`game_slug=riftbound`, `latitude`/`longitude`, and `num_miles`. Riftfound
-uses its calendar endpoint and radius in kilometres.
+- **Ports**: `IEventListingRepository`, `IEventRepository`, and `INexusTableRepository`
 
 ---
 
@@ -145,11 +139,16 @@ uses its calendar endpoint and radius in kilometres.
 │   │   └── inline-query.ts
 │   ├── infrastructure/
 │   │   ├── apis/
+│   │   │   ├── card-adapter-shared.ts
 │   │   │   ├── riftapi.adapter.ts
 │   │   │   ├── riftapi-mapper.ts
 │   │   │   ├── riftcodex.adapter.ts
-│   │   │   ├── riftbound-v2.adapter.ts
-│   │   │   └── riftfound-events.adapter.ts
+│   │   │   ├── playriftbound.adapter.ts
+│   │   │   ├── playriftbound-client.ts
+│   │   │   ├── playriftbound-mapper.ts
+│   │   │   ├── playriftbound-table.adapter.ts
+│   │   │   ├── provider-event-repository.ts
+│   │   │   └── riftbound-v2.adapter.ts
 │   └── utils/
 │       └── api-client.ts
 ```
@@ -173,15 +172,16 @@ API_TIMEOUT_MS=10000                    # 10 seconds
 API_RETRY_ATTEMPTS=3                    # Exponential backoff retries
 
 # Events (defaults shown)
+# LOG_LEVEL=info                        # 'debug' | 'info' | 'warn' | 'error'
+# PLAYRIFTBOUND_BASE_URL=https://events.playriftbound.com
 # RIFTBOUND_V2_BASE_URL=https://api.riftbound.uvsgames.com/api/v2
-# RIFTFOUND_BASE_URL=https://www.riftfound.com/api
 # EVENTS_LATITUDE=37.39
 # EVENTS_LONGITUDE=-5.99
 # EVENTS_RADIUS_KM=80
 # EVENTS_DAYS_AHEAD=7
-# NEXUS_TABLE_API_URL=https://riftboundtoolkit.netlify.app/.netlify/functions/nexus-table
 # NEXUS_WATCHER_ENABLED=true
 # NEXUS_WATCHER_INTERVAL_MS=30000
+# ADMIN_TELEGRAM_IDS=
 # USER_SETTINGS_DB_PATH=/data/riftbot.db
 ```
 

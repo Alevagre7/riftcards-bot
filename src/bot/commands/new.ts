@@ -29,6 +29,7 @@ interface NewCommandDeps {
 
 const ALBUM_LIMIT = 10;
 const PREVIEW_COUNT = 5;
+const SET_FETCH_CONCURRENCY = 4;
 
 export function startOfUtcDay(now: Date): Date {
   // Build a UTC-anchored midnight for the date that is "today" in
@@ -50,33 +51,42 @@ export function isToday(card: Card, todayUtcMidnight: Date): boolean {
   return updatedAt >= todayUtcMidnight.getTime() && updatedAt < nextUtcMidnight.getTime();
 }
 
+async function fetchSetCardsUpdatedToday(
+  cardRepository: ICardRepository,
+  setCode: string,
+  todayUtcMidnight: Date,
+): Promise<Card[]> {
+  const matched: Card[] = [];
+  let page = 1;
+  let pagesFetched = 0;
+  while (pagesFetched < 1000) {
+    const result = await cardRepository.getCardsBySet(setCode, page, 100);
+    pagesFetched += 1;
+    for (const c of result.cards) {
+      if (isToday(c, todayUtcMidnight)) matched.push(c);
+    }
+    // An empty page with hasMore=true is malformed pagination and would
+    // otherwise spin forever against a broken upstream.
+    if (!result.hasMore || result.cards.length === 0) break;
+    page += 1;
+  }
+  return matched;
+}
+
 async function fetchUpdatedToday(
   cardRepository: ICardRepository,
   todayUtcMidnight: Date,
 ): Promise<Card[]> {
-  // Walk every set and every page within. The dataset is small
-  // (~1.2k cards today, 4 sets), so a full scan is fine. We could
-  // add a port method later if the table grows.
   const sets = await cardRepository.getSets();
   const out: Card[] = [];
-  for (const set of sets) {
-    let page = 1;
-    let pagesFetched = 0;
-    while (pagesFetched < 1000) {
-      const result = await cardRepository.getCardsBySet(set.code, page, 100);
-      pagesFetched += 1;
-      for (const c of result.cards) {
-        if (isToday(c, todayUtcMidnight)) out.push(c);
-      }
-      // An empty page with hasMore=true is malformed pagination and would
-      // otherwise spin forever against a broken upstream.
-      if (!result.hasMore || result.cards.length === 0) break;
-      page += 1;
-    }
+  for (let offset = 0; offset < sets.length; offset += SET_FETCH_CONCURRENCY) {
+    const batch = sets.slice(offset, offset + SET_FETCH_CONCURRENCY);
+    const batchResults = await Promise.all(
+      batch.map((set) => fetchSetCardsUpdatedToday(cardRepository, set.code, todayUtcMidnight)),
+    );
+    for (const cards of batchResults) out.push(...cards);
   }
-  // Newest first. Re-rank within "today" by updatedOn descending;
-  // upstream is already sorted by some default that does not
-  // necessarily match.
+  // Newest first. Re-rank within "today" by updatedOn descending.
   out.sort((a, b) => (b.updatedOn ?? '').localeCompare(a.updatedOn ?? ''));
   return out;
 }

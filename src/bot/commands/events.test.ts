@@ -4,7 +4,7 @@ import {
   createEventsCommand,
   renderEventWindowMenu,
 } from './events.js';
-import { setupFlow } from '../state/setup-flow.js';
+import { createSetupFlow, type SetupFlow } from '../state/setup-flow.js';
 import type { IEventNavigationContext } from '../state/event-navigation-context.js';
 import { createEventNavigationContext } from '../state/event-navigation-context.js';
 import { IUserSettingsRepository } from '../../core/ports/user-settings-repository.js';
@@ -15,9 +15,11 @@ import { createEventActionHandler } from '../actions/event-callback.js';
 
 const TEST_USER_ID = 123;
 let navigationContext: IEventNavigationContext;
+let setupFlow: SetupFlow;
 
 beforeEach(() => {
   navigationContext = createEventNavigationContext();
+  setupFlow = createSetupFlow();
 });
 
 function makeCtx(text?: string): Context {
@@ -93,9 +95,6 @@ describe('createEventsCommand — /events set inline coords', () => {
   beforeEach(() => {
     userSettings = mockUserSettingsRepo();
     eventRepo = mockEventRepo();
-    // Singleton setupFlow may carry state between tests; reset for the user
-    // id used in these tests so order-dependent failures don't sneak in.
-    setupFlow.cancel(TEST_USER_ID);
   });
 
   function makeCmd() {
@@ -104,6 +103,7 @@ describe('createEventsCommand — /events set inline coords', () => {
       eventListingRepository: eventRepo,
       userSettingsRepository: userSettings,
       eventNavigationContext: navigationContext,
+      setupFlow,
       defaultLocation: { latitude: 0, longitude: 0, numMiles: 50 },
       defaultRadiusKm: 80,
       daysAhead: 7,
@@ -190,7 +190,6 @@ describe('createEventsCommand — /events set inline coords', () => {
   it('cancels any in-flight pin flow when inline coords save', async () => {
     // Pre-condition: a pin flow is pending for this user.
     setupFlow.start(TEST_USER_ID, 'events-set-location');
-    expect(setupFlow.consume(TEST_USER_ID)).toBe('events-set-location');
 
     const ctx = makeCtx('/events set 42.5, -83.8');
     const cmd = makeCmd();
@@ -203,13 +202,89 @@ describe('createEventsCommand — /events set inline coords', () => {
   });
 });
 
+describe('createEventsCommand — /events radius', () => {
+  it('updates saved radius while keeping coordinates', async () => {
+    const userSettings = mockUserSettingsRepo();
+    userSettings.getLocation = vi.fn().mockResolvedValue({
+      telegramId: TEST_USER_ID,
+      latitude: 37.39,
+      longitude: -5.99,
+      radiusKm: 80,
+      updatedAt: '2026-08-01T00:00:00Z',
+    });
+    const cmd = createEventsCommand({
+      eventRepository: mockEventRepo(),
+      eventListingRepository: mockEventRepo(),
+      userSettingsRepository: userSettings,
+      eventNavigationContext: navigationContext,
+      setupFlow,
+      defaultLocation: { latitude: 0, longitude: 0, numMiles: 50 },
+      daysAhead: 7,
+    });
+
+    const ctx = makeCtx('/events radius 120');
+    await cmd(ctx);
+
+    expect(userSettings.setLocation).toHaveBeenCalledWith(TEST_USER_ID, {
+      latitude: 37.39,
+      longitude: -5.99,
+      radiusKm: 120,
+    });
+    expect(getReplyText(ctx)).toContain('120 km');
+  });
+
+  it('rejects out-of-range radius values and missing saved location', async () => {
+    const userSettings = mockUserSettingsRepo();
+    const cmd = createEventsCommand({
+      eventRepository: mockEventRepo(),
+      eventListingRepository: mockEventRepo(),
+      userSettingsRepository: userSettings,
+      eventNavigationContext: navigationContext,
+      setupFlow,
+      defaultLocation: { latitude: 0, longitude: 0, numMiles: 50 },
+      daysAhead: 7,
+    });
+
+    const bad = makeCtx('/events radius 4');
+    await cmd(bad);
+    expect(getReplyText(bad)).toContain('between 5 and 500 km');
+
+    const tooBig = makeCtx('/events radius 501');
+    await cmd(tooBig);
+    expect(getReplyText(tooBig)).toContain('between 5 and 500 km');
+
+    const noLocation = makeCtx('/events radius 50');
+    await cmd(noLocation);
+    expect(getReplyText(noLocation)).toContain('Set your location first');
+    expect(userSettings.setLocation).not.toHaveBeenCalled();
+  });
+
+  it('renders plain angle brackets in usage text (no HTML entity leaks)', async () => {
+    const cmd = createEventsCommand({
+      eventRepository: mockEventRepo(),
+      eventListingRepository: mockEventRepo(),
+      userSettingsRepository: mockUserSettingsRepo(),
+      eventNavigationContext: navigationContext,
+      setupFlow,
+      defaultLocation: { latitude: 0, longitude: 0, numMiles: 50 },
+      daysAhead: 7,
+    });
+
+    const ctx = makeCtx('/events bogus');
+    await cmd(ctx);
+
+    expect(getReplyText(ctx)).toContain('/events <N>');
+    expect(getReplyText(ctx)).not.toContain('&lt;');
+    expect(getReplyText(ctx)).not.toContain('&gt;');
+  });
+});
+
 describe('createEventsCommand — /events <id> and <url> debug path', () => {
   let userSettings: ReturnType<typeof mockUserSettingsRepo>;
   let eventRepo: ReturnType<typeof mockEventRepo>;
   beforeEach(() => {
     userSettings = mockUserSettingsRepo();
     eventRepo = mockEventRepo();
-    setupFlow.cancel(TEST_USER_ID);
   });
 
   function makeCmd() {
@@ -218,25 +293,36 @@ describe('createEventsCommand — /events <id> and <url> debug path', () => {
       eventListingRepository: eventRepo,
       userSettingsRepository: userSettings,
       eventNavigationContext: navigationContext,
+      setupFlow,
       defaultLocation: { latitude: 0, longitude: 0, numMiles: 50 },
       defaultRadiusKm: 80,
       daysAhead: 7,
     });
   }
 
-  it('/events <id> (>= 1000) renders detail for that event id', async () => {
+  function detailFor(event: Event, currentRound: unknown = null) {
+    return {
+      event,
+      currentRound,
+      registrations: [],
+      pairings: [],
+      standings: [],
+      fetchedAt: '2026-08-01T00:00:00Z',
+    };
+  }
+
+  it('/events <id> (>= 1000) renders detail in a single getEventDetail call', async () => {
     navigationContext.rememberEventList(TEST_USER_ID, [baseListing({ id: 498515 })], 7);
 
-    (eventRepo.getEventById as Mock).mockResolvedValueOnce(baseEvent({ id: 498515 }));
-    (eventRepo.getEventRegistrations as Mock).mockResolvedValueOnce([]);
-    (eventRepo.getEventDetail as Mock).mockResolvedValueOnce(null);
+    (eventRepo.getEventDetail as Mock).mockResolvedValueOnce(detailFor(baseEvent({ id: 498515 })));
 
     const ctx = makeCtx('/events 498515');
     await makeCmd()(ctx);
 
-    expect(eventRepo.getEventById).toHaveBeenCalledWith(498515, expect.anything());
-    // The detail page is sent as a reply (not edit) because the
-    // command path is not a callback query.
+    expect(eventRepo.getEventDetail).toHaveBeenCalledTimes(1);
+    expect(eventRepo.getEventDetail).toHaveBeenCalledWith(498515, expect.anything());
+    expect(eventRepo.getEventById).not.toHaveBeenCalled();
+    expect(eventRepo.getEventRegistrations).not.toHaveBeenCalled();
     const replyCall = (ctx.reply as Mock).mock.calls.find((c) => typeof c[0] === 'string');
     expect(replyCall).toBeDefined();
     expect(replyCall?.[0]).toContain('<b>Test Event</b>');
@@ -249,14 +335,12 @@ describe('createEventsCommand — /events <id> and <url> debug path', () => {
   it('/events <locator-url> extracts the id and renders detail', async () => {
     navigationContext.rememberEventList(TEST_USER_ID, [baseListing({ id: 498515 })], 7);
 
-    (eventRepo.getEventById as Mock).mockResolvedValueOnce(baseEvent({ id: 498515 }));
-    (eventRepo.getEventRegistrations as Mock).mockResolvedValueOnce([]);
-    (eventRepo.getEventDetail as Mock).mockResolvedValueOnce(null);
+    (eventRepo.getEventDetail as Mock).mockResolvedValueOnce(detailFor(baseEvent({ id: 498515 })));
 
     const ctx = makeCtx('/events https://locator.riftbound.uvsgames.com/events/498515');
     await makeCmd()(ctx);
 
-    expect(eventRepo.getEventById).toHaveBeenCalledWith(498515, expect.anything());
+    expect(eventRepo.getEventDetail).toHaveBeenCalledWith(498515, expect.anything());
     const replyCall = (ctx.reply as Mock).mock.calls.find((c) => typeof c[0] === 'string');
     expect(replyCall).toBeDefined();
     expect(replyCall?.[0]).toContain('<b>Test Event</b>');
@@ -271,10 +355,10 @@ describe('createEventsCommand — /events <id> and <url> debug path', () => {
     '/events 117093196872746571',
   ])('preserves the exact Riot identity from %s', async (text) => {
     const id = 'riot:117093196872746571';
-    (eventRepo.getEventById as Mock).mockResolvedValueOnce(baseEvent({ id }));
+    (eventRepo.getEventDetail as Mock).mockResolvedValueOnce(detailFor(baseEvent({ id })));
     const ctx = makeCtx(text);
     await makeCmd()(ctx);
-    expect(eventRepo.getEventById).toHaveBeenCalledWith(id, expect.anything());
+    expect(eventRepo.getEventDetail).toHaveBeenCalledWith(id, expect.anything());
     expect(getReplyText(ctx)).toContain('https://events.playriftbound.com/en-US/events/117093196872746571');
   });
 
@@ -284,7 +368,7 @@ describe('createEventsCommand — /events <id> and <url> debug path', () => {
     await makeCmd()(ctx);
 
     expect(eventRepo.getEvents).toHaveBeenCalledTimes(1);
-    expect(eventRepo.getEventById).not.toHaveBeenCalled();
+    expect(eventRepo.getEventDetail).not.toHaveBeenCalled();
   });
 });
 
@@ -661,12 +745,13 @@ describe('createEventActionHandler — event:list back-to-list fix', () => {
   });
 
   it('hides Back to list on event:<id> callback re-render when the user fetched by id/URL (no list context)', async () => {
-    // A fresh context represents the direct /events <id> path with no list.
-    (eventRepo.getEventById as Mock).mockResolvedValueOnce(baseEvent({ id: 498515 }));
-    (eventRepo.getEventRegistrations as Mock).mockResolvedValueOnce([]);
-    // A started event: isStarted true → Leaderboard/All tables shown.
     (eventRepo.getEventDetail as Mock).mockResolvedValueOnce({
+      event: baseEvent({ id: 498515 }),
+      registrations: [],
+      pairings: [],
+      standings: [],
       currentRound: { id: 9, roundNumber: 1, status: 'IN_PROGRESS' },
+      fetchedAt: '2026-08-01T00:00:00Z',
     });
 
     const editMessageText = vi.fn().mockResolvedValue(undefined);
@@ -751,10 +836,13 @@ describe('createEventActionHandler — event:list back-to-list fix', () => {
     // The button must stay hidden for this direct-fetched event.
     navigationContext.openEventDirectly(TEST_USER_ID, 498515);
     navigationContext.rememberEventList(TEST_USER_ID, [baseListing({ id: 498515 })], 7);
-    (eventRepo.getEventById as Mock).mockResolvedValueOnce(baseEvent({ id: 498515 }));
-    (eventRepo.getEventRegistrations as Mock).mockResolvedValueOnce([]);
     (eventRepo.getEventDetail as Mock).mockResolvedValueOnce({
+      event: baseEvent({ id: 498515 }),
+      registrations: [],
+      pairings: [],
+      standings: [],
       currentRound: { id: 9, roundNumber: 1, status: 'IN_PROGRESS' },
+      fetchedAt: '2026-08-01T00:00:00Z',
     });
 
     const editMessageText = vi.fn().mockResolvedValue(undefined);
@@ -770,8 +858,14 @@ describe('createEventActionHandler — event:list back-to-list fix', () => {
 
   it('shows Back to list on event:<id> callback re-render when the user has a list context', async () => {
     navigationContext.rememberEventList(TEST_USER_ID, [baseListing({ id: 498515 })], 7);
-    (eventRepo.getEventById as Mock).mockResolvedValueOnce(baseEvent({ id: 498515 }));
-    (eventRepo.getEventRegistrations as Mock).mockResolvedValueOnce([]);
+    (eventRepo.getEventDetail as Mock).mockResolvedValueOnce({
+      event: baseEvent({ id: 498515 }),
+      registrations: [],
+      pairings: [],
+      standings: [],
+      currentRound: null,
+      fetchedAt: '2026-08-01T00:00:00Z',
+    });
 
     const editMessageText = vi.fn().mockResolvedValue(undefined);
     const ctx = makeCallbackCtx('event:498515');
@@ -786,8 +880,14 @@ describe('createEventActionHandler — event:list back-to-list fix', () => {
   it('restores Back to list after opening an event from a list row', async () => {
     navigationContext.openEventDirectly(TEST_USER_ID, 498515);
     navigationContext.rememberEventList(TEST_USER_ID, [baseListing({ id: 498515 })], 7);
-    (eventRepo.getEventById as Mock).mockResolvedValueOnce(baseEvent({ id: 498515 }));
-    (eventRepo.getEventRegistrations as Mock).mockResolvedValueOnce([]);
+    (eventRepo.getEventDetail as Mock).mockResolvedValueOnce({
+      event: baseEvent({ id: 498515 }),
+      registrations: [],
+      pairings: [],
+      standings: [],
+      currentRound: null,
+      fetchedAt: '2026-08-01T00:00:00Z',
+    });
 
     const editMessageText = vi.fn().mockResolvedValue(undefined);
     const ctx = makeCallbackCtx('event:list:498515');
@@ -875,10 +975,13 @@ describe('createEventActionHandler — event:list back-to-list fix', () => {
     // 800104 opened from a list: the origin is per (user, event).
     navigationContext.openEventDirectly(TEST_USER_ID, 498515);
     navigationContext.rememberEventList(TEST_USER_ID, [baseListing({ id: 800104 })], 7);
-    (eventRepo.getEventById as Mock).mockResolvedValueOnce(baseEvent({ id: 800104 }));
-    (eventRepo.getEventRegistrations as Mock).mockResolvedValueOnce([]);
     (eventRepo.getEventDetail as Mock).mockResolvedValueOnce({
+      event: baseEvent({ id: 800104 }),
+      registrations: [],
+      pairings: [],
+      standings: [],
       currentRound: { id: 9, roundNumber: 1, status: 'IN_PROGRESS' },
+      fetchedAt: '2026-08-01T00:00:00Z',
     });
 
     const editMessageText = vi.fn().mockResolvedValue(undefined);

@@ -1,59 +1,61 @@
-// setup-flow: small in-memory state for the /events set subcommand.
+// setup-flow: bounded, ephemeral in-memory state for interactive setup flows.
 //
-// The /events set flow asks the user to send a Telegram location pin
-// and stores it on the next message of that kind from the same user.
-// The state is intentionally lightweight: a `Map<telegramId,
-// expiry>` with a 5-minute TTL. It is NOT persistent: a bot
-// restart abandons any in-flight setup, and the user can just retry
-// the command. Persistence is a future concern if it becomes
-// painful; the SQLite store already exists for the user location
-// itself (see IUserSettingsRepository and ADR-0006).
+// Flows expire automatically via BoundedTtlMap and are abandoned on restart;
+// durable preferences live in SQLite (see IUserSettingsRepository / ADR-0006).
 
-const TTL_MS = 5 * 60 * 1000;
+import { BoundedTtlMap } from '../../utils/bounded-ttl-map.js';
 
-type FlowKind = 'events-set-location' | 'mytable-set-username';
+const DEFAULT_TTL_MS = 5 * 60 * 1000;
+const DEFAULT_MAX_SIZE = 1000;
 
-interface FlowEntry {
-  readonly kind: FlowKind;
-  readonly expiresAt: number;
+export type FlowKind = 'events-set-location' | 'mytable-set-username';
+
+export interface SetupFlowOptions {
+  readonly ttlMs?: number;
+  readonly maxSize?: number;
+  readonly clock?: () => number;
 }
 
-class SetupFlow {
-  private readonly pending = new Map<number, FlowEntry>();
+export class SetupFlow {
+  private readonly pending: BoundedTtlMap<number, FlowKind>;
+  private readonly defaultTtlMs: number;
 
-  start(telegramId: number, kind: FlowKind, ttlMs: number = TTL_MS): void {
-    this.pending.set(telegramId, { kind, expiresAt: Date.now() + ttlMs });
+  constructor(options: SetupFlowOptions = {}) {
+    this.defaultTtlMs = options.ttlMs ?? DEFAULT_TTL_MS;
+    this.pending = new BoundedTtlMap<number, FlowKind>({
+      maxSize: options.maxSize ?? DEFAULT_MAX_SIZE,
+      defaultTtlMs: this.defaultTtlMs,
+      ...(options.clock ? { clock: options.clock } : {}),
+    });
+  }
+
+  start(telegramId: number, kind: FlowKind, ttlMs: number = this.defaultTtlMs): void {
+    this.pending.set(telegramId, kind, ttlMs);
   }
 
   peek(telegramId: number): FlowKind | null {
-    const entry = this.pending.get(telegramId);
-    if (!entry) return null;
-    if (Date.now() >= entry.expiresAt) {
-      this.pending.delete(telegramId);
-      return null;
-    }
-    return entry.kind;
+    return this.pending.get(telegramId) ?? null;
   }
 
-  // consume returns the flow kind if `telegramId` has a live
-  // pending flow, and clears it (one-shot). Returns null if there
-  // is no flow, or the flow has expired.
+  // consume returns the flow kind if `telegramId` has a live pending flow,
+  // and clears it (one-shot). Returns null if absent or expired.
   consume(telegramId: number): FlowKind | null {
-    const entry = this.pending.get(telegramId);
-    if (!entry) return null;
+    const kind = this.pending.get(telegramId);
+    if (!kind) return null;
     this.pending.delete(telegramId);
-    if (Date.now() >= entry.expiresAt) return null;
-    return entry.kind;
+    return kind;
   }
 
   // cancel removes any pending flow for a user (e.g. on /events clear).
   cancel(telegramId: number): void {
     this.pending.delete(telegramId);
   }
+
+  prune(): number {
+    return this.pending.prune();
+  }
 }
 
-// Single shared instance, injected into the /events command and
-// the location-pickup handler. Two consumers is small enough that
-// the singleton is fine; we can move to per-handler instances if
-// tests need isolation.
-export const setupFlow = new SetupFlow();
+export function createSetupFlow(options: SetupFlowOptions = {}): SetupFlow {
+  return new SetupFlow(options);
+}

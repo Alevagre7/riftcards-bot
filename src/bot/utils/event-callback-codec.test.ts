@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   encodeEventId, decodeEventId, watchSelectionCallback, watchReplacementCallback,
-  decodeWatchCallback, parseEventReference,
+  decodeWatchCallback, parseEventReference, buildLocatorUrl,
+  storeSelectionCallback, decodeStoreSelectionCallback,
 } from './event-callback-codec.js';
 
 const player = '01234567-89ab-cdef-0123-456789abcdef';
@@ -43,15 +44,35 @@ describe('Riot callback protocol', () => {
 });
 
 describe('official event references', () => {
-  it('recognizes Riot URLs and preserves exact long bare IDs', () => {
+  it('recognizes Riot URLs (all official hosts + query IDs) and preserves exact long bare IDs', () => {
     expect(parseEventReference('https://events.playriftbound.com/en-US/events/117093196872746571')).toBe(eventId);
+    expect(parseEventReference('https://playriftbound.com/en-US/events/117093196872746571')).toBe(eventId);
+    expect(parseEventReference('https://www.playriftbound.com/events/117093196872746571')).toBe(eventId);
+    expect(parseEventReference('https://events.playriftbound.com/en-US/events?eventId=117093196872746571')).toBe(eventId);
+    expect(parseEventReference('https://playriftbound.com/events?tournamentId=117093196872746571')).toBe(eventId);
+    expect(parseEventReference('https://www.playriftbound.com/events?id=117093196872746571')).toBe(eventId);
     expect(parseEventReference('117093196872746571')).toBe(eventId);
     expect(parseEventReference('https://locator.riftbound.uvsgames.com/events/799609')).toBe(799609);
   });
 
-  it.each(['https://events.playriftbound.com.evil.test/en-US/events/117093196872746571',
+  it('builds canonical locator URLs for Riot and legacy events', () => {
+    expect(buildLocatorUrl(eventId)).toBe('https://events.playriftbound.com/en-US/events/117093196872746571');
+    expect(buildLocatorUrl(799609)).toBe('https://locator.riftbound.uvsgames.com/events/799609');
+  });
+
+  it('round-trips compact store selection callbacks within 64 bytes', () => {
+    const data = storeSelectionCallback(eventId);
+    expect(Buffer.byteLength(data)).toBeLessThanOrEqual(64);
+    expect(decodeStoreSelectionCallback(data)).toBe(eventId);
+    expect(decodeStoreSelectionCallback('mst:0')).toBeNull();
+  });
+
+  it.each([
+    'http://events.playriftbound.com/en-US/events/117093196872746571',
+    'https://events.playriftbound.com.evil.test/en-US/events/117093196872746571',
     'https://events.playriftbound.com@evil.test/events/1', 'https://events.playriftbound.com/api/gql',
-    'https://events.playriftbound.com/en-US/events/117093196872746571/trailing', '0', '-1'])(
+    'https://events.playriftbound.com/en-US/events/117093196872746571/trailing', '0', '-1',
+  ])(
     'rejects unsupported reference %s', (value) => expect(parseEventReference(value)).toBeNull(),
   );
 });

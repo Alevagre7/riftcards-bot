@@ -263,11 +263,21 @@ describe('createEventWatcher', () => {
     const eventRepository = mockEventRepository();
     eventRepository.getEventDetail = vi.fn().mockRejectedValue(new ApiResponseError('Riot events API', 422));
     const notify = vi.fn().mockResolvedValue(undefined);
-    const deps = makeDeps({ watchRepository, eventRepository, notify });
+    let currentTime = new Date('2026-10-17T12:00:00Z').getTime();
+    const deps = makeDeps({
+      watchRepository,
+      eventRepository,
+      notify,
+      now: () => new Date(currentTime),
+    });
     const watcher = createEventWatcher(deps);
 
     await watcher.tick();
+    // Advance past 30s backoff (intervalMs = 30_000)
+    currentTime += 31_000;
     await watcher.tick();
+    // Advance past 60s backoff
+    currentTime += 61_000;
     await watcher.tick();
 
     expect(watchRepository.recordObservation).toHaveBeenCalledTimes(3);
@@ -280,6 +290,93 @@ describe('createEventWatcher', () => {
       defaultLocation: deps.defaultLocation,
     });
     expect((await manager.getStatus(1))?.kind).toBe('degraded');
+  });
+
+  it('applies exponential backoff on provider failures and sends rate-limited admin alerts', async () => {
+    const watchRepository = mockWatchRepository();
+    let watch = makeWatch();
+    watchRepository.list = vi.fn().mockImplementation(async () => [watch]);
+    watchRepository.get = vi.fn().mockImplementation(async () => watch);
+    watchRepository.recordObservation = vi.fn().mockImplementation(async (_id, _revision, observation) => {
+      if (observation.kind === 'transient-failure') {
+        watch = { ...watch, consecutiveFailures: watch.consecutiveFailures + 1 };
+      }
+      return true;
+    });
+    const eventRepository = mockEventRepository();
+    eventRepository.getEventDetail = vi.fn().mockRejectedValue(new ApiResponseError('PlayRiftbound', 502));
+    const notify = vi.fn().mockResolvedValue(undefined);
+    const notifyAdmin = vi.fn().mockResolvedValue(undefined);
+    let currentTime = new Date('2026-10-17T12:00:00Z').getTime();
+
+    const watcher = createEventWatcher(makeDeps({
+      watchRepository,
+      eventRepository,
+      notify,
+      notifyAdmin,
+      intervalMs: 30_000,
+      adminAlertThreshold: 2,
+      adminAlertCooldownMs: 60 * 60 * 1000,
+      now: () => new Date(currentTime),
+    }));
+
+    // Failure 1 -> backoff 30s
+    await watcher.tick();
+    expect(eventRepository.getEventDetail).toHaveBeenCalledTimes(1);
+    expect(notifyAdmin).not.toHaveBeenCalled();
+
+    // Within backoff window -> skipped (no 502 flood)
+    currentTime += 10_000;
+    await watcher.tick();
+    expect(eventRepository.getEventDetail).toHaveBeenCalledTimes(1);
+
+    // Failure 2 -> hits threshold -> admin alert sent
+    currentTime += 25_000;
+    await watcher.tick();
+    expect(eventRepository.getEventDetail).toHaveBeenCalledTimes(2);
+    expect(notifyAdmin).toHaveBeenCalledTimes(1);
+
+    // Failure 3 within cooldown -> alert suppressed
+    currentTime += 65_000;
+    await watcher.tick();
+    expect(eventRepository.getEventDetail).toHaveBeenCalledTimes(3);
+    expect(notifyAdmin).toHaveBeenCalledTimes(1);
+
+    // Advance past cooldown -> alert sent again
+    currentTime += 61 * 60 * 1000;
+    await watcher.tick();
+    expect(notifyAdmin).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses displayUsername (not stale watch.eventUsername) when deriving opponent snapshot', async () => {
+    const watchRepository = mockWatchRepository();
+    const watch = makeWatch({
+      eventUsername: 'OldName',
+      registrationId: 'player-1',
+    });
+    watchRepository.list = vi.fn().mockResolvedValue([watch]);
+    watchRepository.get = vi.fn().mockResolvedValue(watch);
+    const eventRepository = mockEventRepository();
+    eventRepository.getEventDetail = vi.fn().mockResolvedValue(
+      makeDetail({
+        registrations: [makeRegistration({ id: 'player-1', name: 'NewName' })],
+        pairings: [makePairing({
+          player1: 'NewName',
+          player1Id: 'player-1',
+          player2: 'Bob',
+          player2Id: 'player-2',
+          tableNumber: 4,
+        })],
+      }),
+    );
+    const notify = vi.fn().mockResolvedValue(undefined);
+
+    await createEventWatcher(makeDeps({ watchRepository, eventRepository, notify })).tick();
+
+    expect(notify.mock.calls[0]![1].body).toContain('NewName');
+    expect(watchRepository.recordObservation).toHaveBeenCalledWith(1, 'revision-1', expect.objectContaining({
+      snapshot: expect.objectContaining({ opponent: 'Bob' }),
+    }));
   });
 
   it('ends completed events and does not expose a stop action on the terminal notice', async () => {

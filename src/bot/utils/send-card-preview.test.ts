@@ -43,6 +43,9 @@ describe('sendCardPreview', () => {
     expect(replyWithPhoto).toHaveBeenCalledWith(RIOT_JPEG_URL, {
       caption: 'Shady Spectacles',
       parse_mode: 'HTML',
+      reply_markup: {
+        inline_keyboard: [[{ text: 'Details', callback_data: 'card:details:ven-137/137' }]],
+      },
     });
   });
 
@@ -55,6 +58,9 @@ describe('sendCardPreview', () => {
     expect(replyWithPhoto).toHaveBeenCalledWith(source, {
       caption: 'Shady Spectacles',
       parse_mode: 'HTML',
+      reply_markup: {
+        inline_keyboard: [[{ text: 'Details', callback_data: 'card:details:ven-137/137' }]],
+      },
     });
   });
 
@@ -63,7 +69,12 @@ describe('sendCardPreview', () => {
 
     await sendCardPreview(ctx, card());
 
-    expect(reply).toHaveBeenCalledWith('Shady Spectacles', { parse_mode: 'HTML' });
+    expect(reply).toHaveBeenCalledWith('Shady Spectacles', {
+      parse_mode: 'HTML',
+      reply_markup: {
+        inline_keyboard: [[{ text: 'Details', callback_data: 'card:details:ven-137/137' }]],
+      },
+    });
     expect(replyWithPhoto).not.toHaveBeenCalled();
   });
 });

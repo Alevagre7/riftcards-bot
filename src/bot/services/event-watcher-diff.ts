@@ -100,6 +100,49 @@ export function detectPairingChange(
   };
 }
 
+export type WatchResult = 'win' | 'loss' | 'draw' | 'bye';
+
+export type PlayerSide = 'player1' | 'player2';
+
+export function watchedSide(
+  pairing: EventPairing,
+  username: string,
+  registrationId?: number | string,
+): PlayerSide | null {
+  if (registrationId !== undefined) {
+    const id = String(registrationId);
+    const isPlayer1 = pairing.player1Id === id;
+    const isPlayer2 = pairing.player2Id === id;
+    if (isPlayer1 === isPlayer2) return null;
+    return isPlayer1 ? 'player1' : 'player2';
+  }
+
+  const isPlayer1 = pairing.player1 === username;
+  const isPlayer2 = pairing.player2 === username;
+  if (isPlayer1 === isPlayer2) return null;
+  return isPlayer1 ? 'player1' : 'player2';
+}
+
+export function getOpponentForWatch(
+  pairing: EventPairing,
+  username: string,
+  registrationId?: number | string,
+): string {
+  const side = watchedSide(pairing, username, registrationId);
+  const opponent = side === 'player1' ? pairing.player2 : side === 'player2' ? pairing.player1 : '';
+  return opponent || 'Bye';
+}
+
+export function formatWatchResult(result: WatchResult | null): string | null {
+  switch (result) {
+    case 'win': return 'Win';
+    case 'loss': return 'Loss';
+    case 'draw': return 'Draw';
+    case 'bye': return 'Bye';
+    default: return null;
+  }
+}
+
 /** Convert an explicit pairing outcome into a result from the watched
  * username's perspective. Unknown outcomes remain null so snapshots do
  * not advance before the official result is reportable. */
@@ -107,7 +150,7 @@ export function pairingToResult(
   pairing: EventPairing,
   username: string,
   registrationId?: number | string,
-): 'win' | 'loss' | 'draw' | 'bye' | null {
+): WatchResult | null {
   const side = watchedSide(pairing, username, registrationId);
   if (side === null) return null;
   switch (pairing.outcome) {
@@ -138,27 +181,6 @@ export function pairingToResult(
     case 'unavailable':
       return null;
   }
-}
-
-type PlayerSide = 'player1' | 'player2';
-
-function watchedSide(
-  pairing: EventPairing,
-  username: string,
-  registrationId?: number | string,
-): PlayerSide | null {
-  if (registrationId !== undefined) {
-    const id = String(registrationId);
-    const isPlayer1 = pairing.player1Id === id;
-    const isPlayer2 = pairing.player2Id === id;
-    if (isPlayer1 === isPlayer2) return null;
-    return isPlayer1 ? 'player1' : 'player2';
-  }
-
-  const isPlayer1 = pairing.player1 === username;
-  const isPlayer2 = pairing.player2 === username;
-  if (isPlayer1 === isPlayer2) return null;
-  return isPlayer1 ? 'player1' : 'player2';
 }
 
 /** Match a watch to exactly one pairing by stable ID, or by a unique legacy

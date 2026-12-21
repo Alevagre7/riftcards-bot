@@ -46,8 +46,8 @@ export interface IEventRepository {
    *
    *  `options.fresh` — skip any in-adapter cache and don't write the
    *  result back. The watcher uses this to see round transitions the
-   *  moment the upstream publishes them rather than reading a detail
-   *  that was captured up to CACHE_TTL_MS earlier. */
+   *  moment the upstream publishes them rather than reading a cached
+   *  snapshot. */
   getEventDetail(
     id: EventId,
     location: EventLocation,
