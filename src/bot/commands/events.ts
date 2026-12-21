@@ -170,12 +170,12 @@ export async function renderEventDetail(
 
   let watchState: EventWatchDetailState | undefined;
   if (ctx.chat?.type === 'private' && userId != null && deps.watchManager) {
-    const active = await deps.watchManager.getStatus(userId);
-    if (!active) watchState = { kind: 'none' };
-    else if (active.watch.eventId === event.id) {
-      watchState = { kind: 'current', username: active.watch.eventUsername };
+    const activeWatches = await deps.watchManager.listStatuses(userId);
+    const matching = activeWatches.find((entry) => entry.watch.eventId === event.id);
+    if (matching) {
+      watchState = { kind: 'current', username: matching.watch.eventUsername };
     } else {
-      watchState = { kind: 'other' };
+      watchState = { kind: 'none' };
     }
   }
 

@@ -1,44 +1,57 @@
-// /new — the daily-spoiled-cards command. Surfaces every Card
-// whose upstream `metadata.updated_on` falls in the current UTC
-// calendar day. See CONTEXT.md → Spoiler for the precise
-// definition.
+// /new — the spoiled-cards command. Surfaces every Card whose
+// upstream `metadata.updated_on` falls in the selected UTC window:
+//   - /new       → today (UTC)
+//   - /new <N>   → last N UTC days (1–30, inclusive of today)
 //
-// Presentation (per the design decision in the Round-1 grilling):
-//   - 0 cards:   empty-state message that names the 03:00 UTC sync
-//                so the user knows when to retry.
+// Prefers server-side `cardRepository.getUpdatedCards(since, ...)`
+// (supported by riftapi via GET /cards?updated_since=...). Falls
+// back cleanly to a bounded Set scan when the repository does not
+// implement `getUpdatedCards`.
+//
+// Presentation:
+//   - 0 cards:    empty-state message naming the 03:00 UTC sync.
 //   - 1–10 cards: single MediaGroup of all cards.
 //   - >10 cards:  first 5 photos + a "Show all" inline button. The
-//                callback re-fetches fresh data (the count is not
-//                baked into the button label) and groups the full
-//                list in MediaGroups of up to 10 (Telegram's
-//                per-message album limit).
-//
-// All counts in user-facing text refer to image-bearing cards. A
-// Card without an image is filtered out of the MediaGroup (there
-// is nothing to display) and excluded from the count, so the
-// number the user sees matches the number of images they receive.
+//                 callback re-fetches fresh data and groups the full
+//                 list in MediaGroups of up to 10 (Telegram's limit).
 
 import { Context, Markup } from 'telegraf';
 import { ICardRepository } from '../../core/ports/card-repository.js';
 import { Card } from '../../core/entities/card.js';
+import { stripCommand } from '../utils/strip-command.js';
 import { toTelegramCardImageUrl } from '../utils/telegram-card-image-url.js';
 
 interface NewCommandDeps {
   cardRepository: ICardRepository;
+  now?: () => Date;
 }
 
 const ALBUM_LIMIT = 10;
 const PREVIEW_COUNT = 5;
 const SET_FETCH_CONCURRENCY = 4;
+const UPDATED_PAGE_SIZE = 100;
+const MAX_UPDATED_PAGES = 5;
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+export const MAX_NEW_DAYS = 30;
 
 export function startOfUtcDay(now: Date): Date {
-  // Build a UTC-anchored midnight for the date that is "today" in
-  // UTC, regardless of the host's local timezone. We avoid
-  // Date.UTC-and-set because the test environment may be in any
-  // zone; the math below is independent of the host clock.
   return new Date(
     Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0, 0),
   );
+}
+
+export function windowStartUtc(now: Date, days: number): Date {
+  const today = startOfUtcDay(now);
+  return new Date(today.getTime() - (days - 1) * MS_PER_DAY);
+}
+
+export function parseNewDays(rawArgs: string): number | null {
+  const trimmed = rawArgs.trim();
+  if (!trimmed) return 1;
+  if (!/^\d+$/.test(trimmed)) return null;
+  const parsed = Number(trimmed);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > MAX_NEW_DAYS) return null;
+  return parsed;
 }
 
 export function isToday(card: Card, todayUtcMidnight: Date): boolean {
@@ -51,10 +64,38 @@ export function isToday(card: Card, todayUtcMidnight: Date): boolean {
   return updatedAt >= todayUtcMidnight.getTime() && updatedAt < nextUtcMidnight.getTime();
 }
 
-async function fetchSetCardsUpdatedToday(
+function isSince(card: Card, since: Date, endExclusive: Date): boolean {
+  if (!card.updatedOn) return false;
+  const updatedAt = Date.parse(card.updatedOn);
+  if (!Number.isFinite(updatedAt)) return false;
+  return updatedAt >= since.getTime() && updatedAt < endExclusive.getTime();
+}
+
+async function fetchUpdatedViaServer(
+  cardRepository: ICardRepository,
+  since: Date,
+  endExclusive: Date,
+): Promise<Card[]> {
+  const matched: Card[] = [];
+  for (let page = 1; page <= MAX_UPDATED_PAGES; page += 1) {
+    const result = await cardRepository.getUpdatedCards!(since, {
+      limit: UPDATED_PAGE_SIZE,
+      page,
+    });
+    for (const c of result.cards) {
+      if (isSince(c, since, endExclusive)) matched.push(c);
+    }
+    if (!result.hasMore || result.cards.length === 0) break;
+  }
+  matched.sort((a, b) => (b.updatedOn ?? '').localeCompare(a.updatedOn ?? ''));
+  return matched;
+}
+
+async function fetchSetCardsUpdatedSince(
   cardRepository: ICardRepository,
   setCode: string,
-  todayUtcMidnight: Date,
+  since: Date,
+  endExclusive: Date,
 ): Promise<Card[]> {
   const matched: Card[] = [];
   let page = 1;
@@ -63,39 +104,45 @@ async function fetchSetCardsUpdatedToday(
     const result = await cardRepository.getCardsBySet(setCode, page, 100);
     pagesFetched += 1;
     for (const c of result.cards) {
-      if (isToday(c, todayUtcMidnight)) matched.push(c);
+      if (isSince(c, since, endExclusive)) matched.push(c);
     }
-    // An empty page with hasMore=true is malformed pagination and would
-    // otherwise spin forever against a broken upstream.
     if (!result.hasMore || result.cards.length === 0) break;
     page += 1;
   }
   return matched;
 }
 
-async function fetchUpdatedToday(
+async function fetchUpdatedInWindow(
   cardRepository: ICardRepository,
-  todayUtcMidnight: Date,
+  now: Date,
+  days: number,
 ): Promise<Card[]> {
+  const since = windowStartUtc(now, days);
+  const endExclusive = new Date(startOfUtcDay(now).getTime() + MS_PER_DAY);
+
+  if (cardRepository.getUpdatedCards) {
+    return fetchUpdatedViaServer(cardRepository, since, endExclusive);
+  }
+
   const sets = await cardRepository.getSets();
   const out: Card[] = [];
   for (let offset = 0; offset < sets.length; offset += SET_FETCH_CONCURRENCY) {
     const batch = sets.slice(offset, offset + SET_FETCH_CONCURRENCY);
     const batchResults = await Promise.all(
-      batch.map((set) => fetchSetCardsUpdatedToday(cardRepository, set.code, todayUtcMidnight)),
+      batch.map((set) => fetchSetCardsUpdatedSince(cardRepository, set.code, since, endExclusive)),
     );
     for (const cards of batchResults) out.push(...cards);
   }
-  // Newest first. Re-rank within "today" by updatedOn descending.
   out.sort((a, b) => (b.updatedOn ?? '').localeCompare(a.updatedOn ?? ''));
   return out;
 }
 
-// withImages: keep only cards that have a renderable image. A
-// /new spoiler without an image is not a spoiler; dropping it
-// keeps the user's "Showing N" count honest.
 function withImages(cards: Card[]): Card[] {
   return cards.filter((c): c is Card & { imageUrl: string } => Boolean(c.imageUrl));
+}
+
+function windowLabel(days: number): string {
+  return days === 1 ? 'today' : `in the last ${days} days`;
 }
 
 async function sendAlbum(ctx: Context, cards: Card[]): Promise<void> {
@@ -111,15 +158,26 @@ async function sendAlbum(ctx: Context, cards: Card[]): Promise<void> {
 }
 
 export function createNewCommand(deps: NewCommandDeps) {
+  const nowFn = deps.now ?? (() => new Date());
   return async (ctx: Context) => {
+    const text =
+      ctx.message && 'text' in ctx.message && typeof ctx.message.text === 'string'
+        ? ctx.message.text
+        : '';
+    const args = stripCommand(text, 'new');
+    const days = parseNewDays(args);
+    if (days === null) {
+      await ctx.reply(`Usage: /new [days]\n\nExamples: /new (today UTC), /new 7 (1–${MAX_NEW_DAYS} days).`);
+      return;
+    }
+
     await ctx.sendChatAction('typing');
 
-    const todayUtcMidnight = startOfUtcDay(new Date());
-    const allToday = await fetchUpdatedToday(deps.cardRepository, todayUtcMidnight);
-    const cards = withImages(allToday);
+    const allCards = await fetchUpdatedInWindow(deps.cardRepository, nowFn(), days);
+    const cards = withImages(allCards);
 
     if (cards.length === 0) {
-      await ctx.reply('No new cards today. Try again after the 03:00 UTC sync.');
+      await ctx.reply(`No new cards ${windowLabel(days)}. Try again after the 03:00 UTC sync.`);
       return;
     }
 
@@ -128,35 +186,29 @@ export function createNewCommand(deps: NewCommandDeps) {
       return;
     }
 
-    // >10 cards: preview the first 5 + offer a "Show all" button.
-    // The button label intentionally has no count: the callback
-    // re-fetches fresh data, so any number baked into the label
-    // could disagree with the albums the user actually receives.
+    const callbackData = days === 1 ? 'new:show-all' : `new:show-all:${days}`;
     await sendAlbum(ctx, cards.slice(0, PREVIEW_COUNT));
     await ctx.reply(
-      `Showing ${PREVIEW_COUNT} of ${cards.length} new cards today.`,
+      `Showing ${PREVIEW_COUNT} of ${cards.length} new cards ${windowLabel(days)}.`,
       Markup.inlineKeyboard([
-        [Markup.button.callback('Show all', 'new:show-all')],
+        [Markup.button.callback('Show all', callbackData)],
       ]),
     );
   };
 }
 
-// reRenderAll is invoked from the new-callback handler. It runs
-// the same fetch as /new and groups the full list into albums of
-// up to ALBUM_LIMIT. Exported so the callback can call it without
-// re-walking the search logic.
 export async function reRenderAll(
   ctx: Context,
   cardRepository: ICardRepository,
+  days = 1,
+  now: Date = new Date(),
 ): Promise<void> {
   await ctx.sendChatAction('typing');
-  const todayUtcMidnight = startOfUtcDay(new Date());
-  const allToday = await fetchUpdatedToday(cardRepository, todayUtcMidnight);
-  const cards = withImages(allToday);
+  const allCards = await fetchUpdatedInWindow(cardRepository, now, days);
+  const cards = withImages(allCards);
 
   if (cards.length === 0) {
-    await ctx.reply('No new cards today. Try again after the 03:00 UTC sync.');
+    await ctx.reply(`No new cards ${windowLabel(days)}. Try again after the 03:00 UTC sync.`);
     return;
   }
 

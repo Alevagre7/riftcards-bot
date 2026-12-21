@@ -77,4 +77,34 @@ describe('sendCardPreview', () => {
     });
     expect(replyWithPhoto).not.toHaveBeenCalled();
   });
+
+  it('adds a Variants button when showVariants is true and callback fits within 64 bytes', async () => {
+    const { ctx, replyWithPhoto } = context();
+
+    await sendCardPreview(ctx, card({ imageUrl: RIOT_IMAGE_URL, riftboundId: 'ven-137' }), {
+      showVariants: true,
+    });
+
+    expect(replyWithPhoto).toHaveBeenCalledWith(RIOT_JPEG_URL, {
+      caption: 'Shady Spectacles',
+      parse_mode: 'HTML',
+      reply_markup: {
+        inline_keyboard: [[
+          { text: 'Details', callback_data: 'card:details:ven-137/137' },
+          { text: 'Variants', callback_data: 'card:variants:ven-137' },
+        ]],
+      },
+    });
+
+    const tooLong = context();
+    await sendCardPreview(tooLong.ctx, card({ riftboundId: 'x'.repeat(60) }), {
+      showVariants: true,
+    });
+    expect(tooLong.reply).toHaveBeenCalledWith('Shady Spectacles', {
+      parse_mode: 'HTML',
+      reply_markup: {
+        inline_keyboard: [[{ text: 'Details', callback_data: 'card:details:ven-137/137' }]],
+      },
+    });
+  });
 });

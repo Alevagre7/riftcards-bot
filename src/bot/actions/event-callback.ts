@@ -77,6 +77,11 @@ export function createEventActionHandler(deps: EventActionDeps) {
       await handleWatchStatus(ctx, deps, true);
       return;
     }
+    const watchRefreshMatch = /^watch:refresh:(.+)$/.exec(data);
+    if (watchRefreshMatch) {
+      await handleWatchStatus(ctx, deps, true, watchRefreshMatch[1]!);
+      return;
+    }
     const watchStopMatch = /^watch:stop:(.+)$/.exec(data);
     if (watchStopMatch) {
       await handleWatchStop(ctx, deps, watchStopMatch[1]!);

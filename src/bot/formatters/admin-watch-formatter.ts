@@ -23,7 +23,9 @@ export function formatAdminWatchList(
     lines.push(
       `\u2022 ${w.telegramId} watching ${w.eventUsername} @ ${w.eventName} (event ${w.eventId}) \u2014 last change: round ${w.lastSeenRound ?? '\u2014'}, table ${w.lastSeenTable ?? '\u2014'} (${ago}); checked ${formatRelative(w.lastCheckedAt, now)}`,
     );
-    buttons.push([{ text: 'Stop', callback_data: `admin:stop:${w.telegramId}:${w.revision}` }]);
+    const shortName = w.eventUsername.length > 20 ? `${w.eventUsername.slice(0, 19)}\u2026` : w.eventUsername;
+    const stopLabel = watches.length === 1 ? 'Stop' : `Stop (${shortName})`;
+    buttons.push([{ text: stopLabel, callback_data: `admin:stop:${w.telegramId}:${w.revision}` }]);
   }
 
   return { body: lines.join('\n'), buttons };

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { Context } from 'telegraf';
 import { Card } from '../../core/entities/card.js';
 import { ICardRepository } from '../../core/ports/card-repository.js';
-import { createNewCommand, isToday, reRenderAll, startOfUtcDay } from './new.js';
+import { createNewCommand, isToday, parseNewDays, reRenderAll, startOfUtcDay } from './new.js';
 
 const card = (updatedOn: string): Card => ({
   id: 'ogn-001/1',
@@ -149,5 +149,51 @@ describe('new command card image payloads', () => {
     expect(replyWithMediaGroup.mock.calls.flatMap(([media]) => media).every(
       (item: { media: string }) => item.media === `${RIOT_VEN_URL}&fm=jpg&q=90&tg_media=jpeg-v2`,
     )).toBe(true);
+  });
+
+  it('parses /new <N> window arguments strictly (1-30)', () => {
+    expect(parseNewDays('')).toBe(1);
+    expect(parseNewDays('7')).toBe(7);
+    expect(parseNewDays('30')).toBe(30);
+    expect(parseNewDays('0')).toBeNull();
+    expect(parseNewDays('31')).toBeNull();
+    expect(parseNewDays('abc')).toBeNull();
+    expect(parseNewDays('-3')).toBeNull();
+  });
+
+  it('uses server-side getUpdatedCards when supported and rejects invalid /new args', async () => {
+    const fixedNow = new Date('2026-12-21T12:00:00.000Z');
+    const getUpdatedCards = vi.fn().mockResolvedValue({
+      cards: [imageCard({ imageUrl: 'https://example.test/c.png', updatedOn: '2026-12-19T12:00:00.000Z' })],
+      total: 1,
+      page: 1,
+      hasMore: false,
+    });
+    const repo: ICardRepository = { ...repository([]), getUpdatedCards };
+    const reply = vi.fn();
+    const replyWithMediaGroup = vi.fn();
+    const ctx = {
+      message: { text: '/new 3' },
+      sendChatAction: vi.fn(),
+      reply,
+      replyWithMediaGroup,
+    } as unknown as Context;
+
+    await createNewCommand({ cardRepository: repo, now: () => fixedNow })(ctx);
+    expect(getUpdatedCards).toHaveBeenCalledWith(
+      new Date('2026-12-19T00:00:00.000Z'),
+      { limit: 100, page: 1 },
+    );
+    expect(repo.getSets).not.toHaveBeenCalled();
+    expect(replyWithMediaGroup).toHaveBeenCalledTimes(1);
+
+    const badCtx = {
+      message: { text: '/new 99' },
+      sendChatAction: vi.fn(),
+      reply: vi.fn(),
+      replyWithMediaGroup: vi.fn(),
+    } as unknown as Context;
+    await createNewCommand({ cardRepository: repo, now: () => fixedNow })(badCtx);
+    expect(badCtx.reply).toHaveBeenCalledWith(expect.stringContaining('Usage: /new [days]'));
   });
 });

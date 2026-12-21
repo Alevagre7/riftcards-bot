@@ -45,10 +45,23 @@ export interface EventWatcherDeps {
   maxBackoffMs?: number;
 }
 
+export interface EventBackoffSummary {
+  readonly eventId: EventId;
+  readonly consecutiveFailures: number;
+  readonly nextRetryAt: string;
+  readonly inBackoff: boolean;
+}
+
+export interface EventWatcherHealthSummary {
+  readonly activeBackoffCount: number;
+  readonly failingEvents: readonly EventBackoffSummary[];
+}
+
 export interface EventWatcher {
   start(): void;
   stop(): void;
   tick(): Promise<void>;
+  getHealthSummary(): EventWatcherHealthSummary;
 }
 
 interface EventBackoffState {
@@ -148,7 +161,7 @@ export function createEventWatcher(deps: EventWatcherDeps): EventWatcher {
     watch: Awaited<ReturnType<typeof deps.watchRepository.list>>[number],
     body: string,
   ): Promise<void> {
-    const current = await deps.watchRepository.get(watch.telegramId);
+    const current = await deps.watchRepository.getByRevision(watch.telegramId, watch.revision);
     if (!current || current.revision !== watch.revision) return;
 
     try {
@@ -329,6 +342,44 @@ export function createEventWatcher(deps: EventWatcherDeps): EventWatcher {
     const currentRoundNumber = data.currentRound?.roundNumber ?? null;
     const currentRoundId: RoundId | null = data.currentRound?.id ?? null;
 
+    const matchingRegistration = findRegistrationForWatch(data.registrations, watch);
+    const trimmedRegName = matchingRegistration?.name.trim() ?? '';
+    let displayUsername = trimmedRegName || watch.eventUsername;
+
+    // Detect mid-tournament display username / Riot ID changes on watches
+    // with a stable registrationId. Persist the new name atomically before
+    // sending the alert so duplicate/concurrent ticks never spam.
+    if (
+      watch.registrationId !== undefined &&
+      matchingRegistration &&
+      trimmedRegName !== '' &&
+      trimmedRegName !== watch.eventUsername
+    ) {
+      const updated = await deps.watchRepository.updateDisplayUsername(
+        watch.telegramId,
+        watch.revision,
+        trimmedRegName,
+      );
+      if (updated) {
+        const previousName = watch.eventUsername;
+        displayUsername = trimmedRegName;
+        try {
+          await deps.notify(watch.telegramId, {
+            body: `🔄 ${watch.eventName} — Player name updated: ${previousName} → ${trimmedRegName}`,
+            eventId: watch.eventId,
+            revision: watch.revision,
+            canStop: true,
+          });
+        } catch (notifyError: unknown) {
+          if (isBlocked(notifyError)) {
+            await deps.watchRepository.deleteIfCurrent(watch.telegramId, watch.revision);
+            return;
+          }
+          logError('[event-watcher] failed to send rename alert', { error: String(notifyError) });
+        }
+      }
+    }
+
     // Preserve hasObservedPairing while clearing only the current pairing
     // during the gap between rounds.
     if ((watch.lastSeenRound !== null || watch.lastSeenRoundId != null) && currentRoundId === null) {
@@ -352,9 +403,6 @@ export function createEventWatcher(deps: EventWatcherDeps): EventWatcher {
       return;
     }
 
-    const matchingRegistration = findRegistrationForWatch(data.registrations, watch);
-    const displayUsername = matchingRegistration?.name ?? watch.eventUsername;
-
     const diff = detectPairingChange(
       watch,
       pairing,
@@ -365,7 +413,7 @@ export function createEventWatcher(deps: EventWatcherDeps): EventWatcher {
     );
 
     if (diff.changed) {
-      const current = await deps.watchRepository.get(watch.telegramId);
+      const current = await deps.watchRepository.getByRevision(watch.telegramId, watch.revision);
       if (!current || current.revision !== watch.revision) return;
       try {
         await deps.notify(watch.telegramId, {
@@ -439,5 +487,23 @@ export function createEventWatcher(deps: EventWatcherDeps): EventWatcher {
     },
 
     tick,
+
+    getHealthSummary(): EventWatcherHealthSummary {
+      const currentMs = now().getTime();
+      const failingEvents: EventBackoffSummary[] = [];
+      let activeBackoffCount = 0;
+      for (const [eventId, state] of backoffByEvent.entries()) {
+        const inBackoff = currentMs < state.nextRetryAt;
+        if (inBackoff) activeBackoffCount += 1;
+        failingEvents.push({
+          eventId,
+          consecutiveFailures: state.failures,
+          nextRetryAt: new Date(state.nextRetryAt).toISOString(),
+          inBackoff,
+        });
+      }
+      failingEvents.sort((a, b) => b.consecutiveFailures - a.consecutiveFailures);
+      return { activeBackoffCount, failingEvents };
+    },
   };
 }

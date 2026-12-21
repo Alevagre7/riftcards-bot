@@ -22,11 +22,13 @@ describe('createHelpCommand', () => {
     expect(text).not.toContain('ven-21');
   });
 
-  it('renders /random and /sets', async () => {
+  it('renders /random, /search, and /sets', async () => {
     const ctx = makeCtx();
     await createHelpCommand()(ctx);
-    expect(getReplyText(ctx)).toContain('/random');
-    expect(getReplyText(ctx)).toContain('/sets');
+    const text = getReplyText(ctx);
+    expect(text).toContain('/random');
+    expect(text).toContain('/search');
+    expect(text).toContain('/sets');
   });
 
   it('renders /events with subcommands and watch flow', async () => {

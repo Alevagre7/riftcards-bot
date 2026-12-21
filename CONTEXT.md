@@ -30,8 +30,10 @@ A Riftbound tournament organized by a store. New events come from PlayRiftbound,
 Riot's official event platform. Older UVS Events retain their own identity.
 
 **Event watch**:
-A TelegramUser's subscription to one player's pairing and result changes in
-one Event. The watched player can be someone other than the TelegramUser.
+A TelegramUser's subscription to one player's pairing, result, and display-name
+changes in one Event. A TelegramUser may hold up to 5 active Event watches
+across distinct Events (at most one watch per user and Event reference).
+The watched player can be someone other than the TelegramUser.
 _Avoid_: My events, player account.
 
 **Mytable store**:
@@ -126,15 +128,17 @@ deployment fails fast with an error. See ADR-0004.
 **Command**:
 A Telegraf slash handler. Commands registered in
 `src/index.ts`:
-- `/card <name or ID>` — look up a card and send a preview.
+- `/card <name or ID>` — look up a card and send a preview (with `Details` and, when multiple prints exist, `Variants`).
+- `/search [filters] [query]` — filtered card search (`domain:`, `type:`, `rarity:`, `energy:`, `might:`, `power:`, `tag:`, `keyword:`, `alt:`, `overnumbered:`, `signature:`) on `riftapi`.
 - `/random` — send a random card preview.
 - `/events [<N>]` — list upcoming events (next N days, default 7) near
   the configured location.
 - `/events set` — share a location pin to save your own location.
 - `/events clear` — forget your saved location.
+- `/watching [stop|stop all]` — inspect and manage active event watches (up to 5 per user).
 - `/mytable [<username>]` — show a Riot Event pairing at the selected Mytable store, with `set`/`clear` flows.
-- `/new` — show cards updated today in UTC.
-- `/admin` — list and stop active event watches for configured admins.
+- `/new [<N>]` — show cards updated today in UTC or over the last N UTC days (1–30).
+- `/admin` — show live card-source/watcher health and list/stop active event watches for configured admins.
 
 Each command factory takes its repository dependencies (constructor
 injection); wiring happens in `src/index.ts`. *Avoid*: "Handler" (a

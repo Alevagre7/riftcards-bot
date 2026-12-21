@@ -30,12 +30,26 @@ function repositories(): {
   watchRepository: IEventWatchRepository;
   eventRepository: IEventRepository;
 } {
+  const get = vi.fn().mockResolvedValue(null);
   return {
     watchRepository: {
       list: vi.fn().mockResolvedValue([]),
-      get: vi.fn().mockResolvedValue(null),
+      listByUser: vi.fn().mockImplementation(async (id: number) => {
+        const w = await get(id);
+        return w ? [w] : [];
+      }),
+      get,
+      getByEvent: vi.fn().mockImplementation(async (id: number, eventId: unknown) => {
+        const w = await get(id);
+        return w && w.eventId === eventId ? w : null;
+      }),
+      getByRevision: vi.fn().mockImplementation(async (id: number, revision: string) => {
+        const w = await get(id);
+        return w && w.revision === revision ? w : null;
+      }),
       create: vi.fn(),
       replace: vi.fn(),
+      updateDisplayUsername: vi.fn().mockResolvedValue(false),
       delete: vi.fn(),
       deleteIfCurrent: vi.fn().mockResolvedValue(true),
       recordObservation: vi.fn(),
@@ -72,10 +86,10 @@ describe('createEventWatchManager', () => {
     expect(wake).toHaveBeenCalledTimes(1);
   });
 
-  it('does not reset an identical watch and requests confirmation for another target', async () => {
+  it('does not reset an identical watch and requests confirmation for another player in the same event', async () => {
     const deps = repositories();
     const current = watch();
-    deps.watchRepository.get = vi.fn().mockResolvedValue(current);
+    deps.watchRepository.listByUser = vi.fn().mockResolvedValue([current]);
     const manager = createEventWatchManager({
       ...deps,
       defaultLocation: { latitude: 0, longitude: 0, numMiles: 25 },
@@ -87,10 +101,36 @@ describe('createEventWatchManager', () => {
       eventUsername: 'Alice',
     })).resolves.toEqual({ kind: 'already-watching', watch: current });
     await expect(manager.requestSubscription(7, {
-      eventId: 99,
-      eventName: 'Other Event',
+      eventId: 42,
+      eventName: 'Test Event',
       eventUsername: 'Bob',
     })).resolves.toEqual({ kind: 'needs-confirmation', current });
+  });
+
+  it('allows watching multiple distinct events and enforces MAX_WATCHES_PER_USER cap', async () => {
+    const deps = repositories();
+    const existing = [1, 2, 3, 4].map((i) => watch({ eventId: i, revision: `rev-${i}` }));
+    deps.watchRepository.listByUser = vi.fn().mockResolvedValue(existing);
+    const fifth = watch({ eventId: 5, revision: 'rev-5' });
+    deps.watchRepository.create = vi.fn().mockResolvedValue(fifth);
+    const manager = createEventWatchManager({
+      ...deps,
+      defaultLocation: { latitude: 0, longitude: 0, numMiles: 25 },
+    });
+
+    await expect(manager.requestSubscription(7, {
+      eventId: 5,
+      eventName: 'Event 5',
+      eventUsername: 'Alice',
+    })).resolves.toEqual({ kind: 'subscribed', watch: fifth, replaced: false });
+
+    const full = [...existing, fifth];
+    deps.watchRepository.listByUser = vi.fn().mockResolvedValue(full);
+    await expect(manager.requestSubscription(7, {
+      eventId: 6,
+      eventName: 'Event 6',
+      eventUsername: 'Alice',
+    })).resolves.toEqual({ kind: 'limit-reached', limit: 5, current: full });
   });
 
   it('rejects 2v2 events with a clear watchability reason', async () => {
@@ -151,9 +191,11 @@ describe('createEventWatchManager', () => {
     expect(replacement).toEqual({ kind: 'subscribed', watch: replaced, replaced: true });
     expect(deps.watchRepository.replace).toHaveBeenCalledWith(expect.objectContaining({ eventId: 99 }), 'revision-1');
 
-    deps.watchRepository.get = vi.fn().mockResolvedValue(watch({ revision: 'revision-2' }));
+    const rev2 = watch({ revision: 'revision-2' });
+    deps.watchRepository.getByRevision = vi.fn().mockImplementation(async (_id, rev) => (rev === 'revision-2' ? rev2 : null));
+    deps.watchRepository.listByUser = vi.fn().mockResolvedValue([]);
     await expect(manager.stop(7, 'revision-1')).resolves.toEqual({ kind: 'stale' });
-    await expect(manager.stop(7, 'revision-2')).resolves.toEqual({ kind: 'stopped' });
+    await expect(manager.stop(7, 'revision-2')).resolves.toEqual({ kind: 'stopped', remaining: 0 });
   });
 
   it('refreshes live status without mutating the watch snapshot', async () => {

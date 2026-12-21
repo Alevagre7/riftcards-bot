@@ -22,6 +22,7 @@ import { createStartCommand } from './bot/commands/start.js';
 import { createHelpCommand } from './bot/commands/help.js';
 import { createCardCommand } from './bot/commands/card.js';
 import { createRandomCommand } from './bot/commands/random.js';
+import { createSearchCommand } from './bot/commands/search.js';
 import { createSetsCommand } from './bot/commands/sets.js';
 import { createEventsCommand } from './bot/commands/events.js';
 import { createMytableCommand } from './bot/commands/mytable.js';
@@ -170,18 +171,20 @@ async function main() {
     { command: 'start', description: 'Welcome and quick intro' },
     { command: 'help', description: 'Full command list and examples' },
     { command: 'card', description: 'Look up a card by name or ID' },
+    { command: 'search', description: 'Search cards with filters' },
     { command: 'random', description: 'Get a random card' },
     { command: 'sets', description: 'List available card sets' },
     { command: 'events', description: 'Upcoming events near your saved location' },
-    { command: 'watching', description: 'See and manage your active event watch' },
+    { command: 'watching', description: 'See and manage your active event watches' },
     { command: 'mytable', description: 'See your current Riot event pairing' },
-    { command: 'new', description: 'Cards spoiled today (UTC)' },
-    { command: 'admin', description: 'Manage active event watches' },
+    { command: 'new', description: 'Cards spoiled today or last N days (UTC)' },
+    { command: 'admin', description: 'Live health and active event watches' },
   ]);
 
   bot.command('start', createStartCommand());
   bot.command('help', createHelpCommand());
   bot.command('card', createCardCommand({ cardRepository }));
+  bot.command('search', createSearchCommand({ cardRepository }));
   bot.command('random', createRandomCommand({ cardRepository }));
   bot.command('sets', createSetsCommand({ cardRepository }));
   bot.command(
@@ -222,6 +225,9 @@ async function main() {
     createAdminCommand({
       watchManager,
       adminTelegramIds: config.adminTelegramIds,
+      cardRepository,
+      cardSource: config.cardSource,
+      getWatcherHealth: () => eventWatcher.getHealthSummary(),
     }),
   );
 
@@ -237,7 +243,7 @@ async function main() {
   );
 
   bot.action(/^card:(.+)$/, createCardActionHandler({ cardRepository }));
-  bot.action('new:show-all', createNewActionHandler({ cardRepository }));
+  bot.action(/^new:show-all(?::\d+)?$/, createNewActionHandler({ cardRepository }));
   bot.action(
     /^(event:.+|watch:.+|wps:.+|wpr:.+|mst:.+|admin:stop:\d+:.+)$/,
     createEventActionHandler({

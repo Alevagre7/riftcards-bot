@@ -1,6 +1,6 @@
 import { Context, Markup } from 'telegraf';
 import { ICardRepository } from '../../core/ports/card-repository.js';
-import { sendCardPreview } from '../utils/send-card-preview.js';
+import { resolveHasVariants, sendCardPreview } from '../utils/send-card-preview.js';
 import { formatVersionLabel, sortByVersion } from '../formatters/card-label.js';
 import { escapeHtml } from '../formatters/card-formatter.js';
 import { stripCommand } from '../utils/strip-command.js';
@@ -38,7 +38,8 @@ export function createCardCommand(deps: CardCommandDeps) {
         ? await deps.cardRepository.getCardById(query)
         : await deps.cardRepository.getCardByRiftboundId(riftboundId);
       if (card) {
-        await sendCardPreview(ctx, card);
+        const showVariants = await resolveHasVariants(deps.cardRepository, card);
+        await sendCardPreview(ctx, card, { showVariants });
       } else {
         await ctx.reply(
           `No card found for ID "${safeQuery}".`,
@@ -62,7 +63,8 @@ export function createCardCommand(deps: CardCommandDeps) {
     }
 
     if (results.cards.length === 1 && results.cards[0]) {
-      await sendCardPreview(ctx, results.cards[0]);
+      const showVariants = await resolveHasVariants(deps.cardRepository, results.cards[0]);
+      await sendCardPreview(ctx, results.cards[0], { showVariants });
       return;
     }
 
@@ -77,7 +79,8 @@ export function createCardCommand(deps: CardCommandDeps) {
       (c) => c.name.toLowerCase() === query.toLowerCase(),
     );
     if (exactMatches.length === 1 && exactMatches[0]) {
-      await sendCardPreview(ctx, exactMatches[0]);
+      const showVariants = await resolveHasVariants(deps.cardRepository, exactMatches[0]);
+      await sendCardPreview(ctx, exactMatches[0], { showVariants });
       return;
     }
 

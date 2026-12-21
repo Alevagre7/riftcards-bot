@@ -46,13 +46,27 @@ describe('SqliteEventWatchRepository (in-memory)', () => {
     expect(created!.consecutiveMissing).toBe(0);
   });
 
-  it('does not create a second active watch for the same user', async () => {
+  it('allows multiple watches across distinct events but rejects duplicates for the same user and event', async () => {
     const first = await repo.create(draft({ eventId: 100 }));
-    const second = await repo.create(draft({ eventId: 200 }));
+    const duplicate = await repo.create(draft({ eventId: 100, eventUsername: 'player_two' }));
+    const secondEvent = await repo.create(draft({ eventId: 200, eventName: 'Event 200' }));
+    const riotSameDigits = await repo.create(draft({ eventId: 'riot:100', eventName: 'Riot 100' }));
 
     expect(first).not.toBeNull();
-    expect(second).toBeNull();
-    expect((await repo.get(42))!.eventId).toBe(100);
+    expect(duplicate).toBeNull();
+    expect(secondEvent).not.toBeNull();
+    expect(riotSameDigits).not.toBeNull();
+    expect(await repo.listByUser(42)).toHaveLength(3);
+    expect((await repo.getByEvent(42, 100))?.revision).toBe(first!.revision);
+    expect((await repo.getByEvent(42, 'riot:100'))?.revision).toBe(riotSameDigits!.revision);
+  });
+
+  it('updates display username once and avoids repeating on identical name', async () => {
+    const created = await repo.create(draft({ eventUsername: 'OldName#EUW' }));
+    expect(await repo.updateDisplayUsername(42, created!.revision, 'OldName#EUW')).toBe(false);
+    expect(await repo.updateDisplayUsername(42, created!.revision, 'NewName#EUW')).toBe(true);
+    expect(await repo.updateDisplayUsername(42, created!.revision, 'NewName#EUW')).toBe(false);
+    expect((await repo.getByRevision(42, created!.revision))?.eventUsername).toBe('NewName#EUW');
   });
 
   it('replaces only the expected watch revision', async () => {

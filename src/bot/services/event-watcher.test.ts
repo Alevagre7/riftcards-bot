@@ -10,15 +10,23 @@ import type { EventWatch } from '../../core/entities/event-watch.js';
 import { createEventWatchManager } from './event-watch-manager.js';
 
 function mockWatchRepository(): IEventWatchRepository {
-  return {
+  const repo: IEventWatchRepository = {
     list: vi.fn().mockResolvedValue([]),
-    get: vi.fn(),
+    listByUser: vi.fn().mockResolvedValue([]),
+    get: vi.fn().mockResolvedValue(null),
+    getByEvent: vi.fn().mockResolvedValue(null),
+    getByRevision: vi.fn().mockImplementation(async (telegramId: number, revision: string) => {
+      const current = await repo.get(telegramId);
+      return current && current.revision === revision ? current : null;
+    }),
     create: vi.fn(),
     replace: vi.fn(),
+    updateDisplayUsername: vi.fn().mockResolvedValue(true),
     delete: vi.fn(),
     deleteIfCurrent: vi.fn().mockResolvedValue(true),
     recordObservation: vi.fn().mockResolvedValue(true),
   };
+  return repo;
 }
 
 function mockEventRepository(): IEventRepository {
@@ -638,5 +646,63 @@ describe('createEventWatcher', () => {
     release();
     await first;
     expect(eventRepository.getEventDetail).toHaveBeenCalledTimes(1);
+  });
+
+  it('sends one rename alert and updates stored username when Riot ID changes', async () => {
+    const watchRepository = mockWatchRepository();
+    let stored = makeWatch({ registrationId: 'player-uuid-1', eventUsername: 'OldName#EUW' });
+    watchRepository.list = vi.fn().mockImplementation(async () => [stored]);
+    watchRepository.get = vi.fn().mockImplementation(async () => stored);
+    watchRepository.updateDisplayUsername = vi.fn().mockImplementation(async (_id, _rev, newName) => {
+      if (stored.eventUsername === newName) return false;
+      stored = { ...stored, eventUsername: newName };
+      return true;
+    });
+    const eventRepository = mockEventRepository();
+    eventRepository.getEventDetail = vi.fn().mockResolvedValue(
+      makeDetail({
+        registrations: [makeRegistration({ id: 'player-uuid-1', name: 'NewName#EUW', status: 'Active' })],
+      }),
+    );
+    const notify = vi.fn().mockResolvedValue(undefined);
+    const watcher = createEventWatcher(makeDeps({ watchRepository, eventRepository, notify }));
+
+    await watcher.tick();
+    await watcher.tick();
+
+    expect(watchRepository.updateDisplayUsername).toHaveBeenCalledTimes(1);
+    expect(watchRepository.updateDisplayUsername).toHaveBeenCalledWith(1, 'revision-1', 'NewName#EUW');
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify.mock.calls[0]![1].body).toContain('OldName#EUW → NewName#EUW');
+  });
+
+  it('reports active backoff summary in getHealthSummary()', async () => {
+    let clock = new Date('2026-12-21T01:00:00.000Z');
+    const watchRepository = mockWatchRepository();
+    watchRepository.list = vi.fn().mockResolvedValue([makeWatch({ eventId: 735205 })]);
+    const eventRepository = mockEventRepository();
+    eventRepository.getEventDetail = vi.fn().mockRejectedValue(new ApiResponseError('Riot', 502));
+    const watcher = createEventWatcher(makeDeps({
+      watchRepository,
+      eventRepository,
+      now: () => clock,
+      intervalMs: 30000,
+    }));
+
+    await watcher.tick();
+
+    const summary = watcher.getHealthSummary();
+    expect(summary.activeBackoffCount).toBe(1);
+    expect(summary.failingEvents).toEqual([
+      {
+        eventId: 735205,
+        consecutiveFailures: 1,
+        nextRetryAt: '2026-12-21T01:00:30.000Z',
+        inBackoff: true,
+      },
+    ]);
+
+    clock = new Date('2026-12-21T01:01:00.000Z');
+    expect(watcher.getHealthSummary().activeBackoffCount).toBe(0);
   });
 });

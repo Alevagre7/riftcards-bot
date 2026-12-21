@@ -1,7 +1,21 @@
 import { Card } from '../entities/card.js';
 import { Set } from '../entities/set.js';
 
-export interface SearchCardsOptions {
+export interface CardFilterOptions {
+  domain?: string;
+  type?: string;
+  rarity?: string;
+  energy?: number;
+  might?: number;
+  power?: number;
+  tag?: string;
+  keyword?: string;
+  alternateArt?: boolean;
+  overnumbered?: boolean;
+  signature?: boolean;
+}
+
+export interface SearchCardsOptions extends CardFilterOptions {
   query: string;
   setId?: string;
   page?: number;
@@ -17,6 +31,22 @@ export interface SearchCardsResult {
   hasMore: boolean;
 }
 
+export interface CardSourceHealth {
+  readonly status: 'ok' | 'degraded' | 'error';
+  readonly degraded: boolean;
+  readonly snapshot: {
+    readonly publishedAt: string | null;
+    readonly cardCount: number | null;
+    readonly buildId: string | null;
+  } | null;
+  readonly lastAttempt: {
+    readonly attemptedAt: string | null;
+    readonly status: string | null;
+    readonly error: string | null;
+  } | null;
+  readonly error?: string | null;
+}
+
 // ICardRepository is the port the bot layer (commands, formatters,
 // inline queries) depends on for card data. The implementation lives
 // in src/infrastructure/apis/ and is wired up in src/index.ts.
@@ -28,6 +58,7 @@ export interface SearchCardsResult {
 // alternate arts, and overnumbered variants all have distinct ids
 // even though they share a riftboundId. See ADR-0001.
 export interface ICardRepository {
+  readonly supportsServerFilters?: boolean;
   searchCards(options: SearchCardsOptions): Promise<SearchCardsResult>;
   getCardById(id: string): Promise<Card | null>;
   getCardByRiftboundId(riftboundId: string): Promise<Card | null>;
@@ -36,4 +67,11 @@ export interface ICardRepository {
   getSets(): Promise<Set[]>;
   getCardsBySet(setCode: string, page?: number, limit?: number): Promise<SearchCardsResult>;
   getRandomCard(): Promise<Card | null>;
+  getUpdatedCards?(
+    since: Date,
+    options?: { limit?: number; page?: number },
+  ): Promise<SearchCardsResult>;
+  getCardVariants?(riftboundId: string): Promise<Card[]>;
+  getKeywords?(): Promise<string[]>;
+  getHealth?(): Promise<CardSourceHealth | null>;
 }

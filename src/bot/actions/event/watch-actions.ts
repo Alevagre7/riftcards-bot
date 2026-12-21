@@ -3,10 +3,17 @@ import type { InlineKeyboardButton } from '@telegraf/types/markup.js';
 import type { EventId } from '../../../core/entities/event-id.js';
 import type { EventRegistration } from '../../../core/entities/event-registration.js';
 import type { EventWatch } from '../../../core/entities/event-watch.js';
-import type { WatchSubscriptionResult } from '../../services/event-watch-manager.js';
+import {
+  MAX_WATCHES_PER_USER,
+  type WatchSubscriptionResult,
+} from '../../services/event-watch-manager.js';
 import { resolveEventLocation } from '../../commands/events.js';
 import { escapeHtml } from '../../formatters/card-formatter.js';
-import { formatEventWatchStatus, formatNoEventWatch } from '../../formatters/event-watch-formatter.js';
+import {
+  formatEventWatchList,
+  formatEventWatchStatus,
+  formatNoEventWatch,
+} from '../../formatters/event-watch-formatter.js';
 import {
   encodeEventId,
   watchReplacementCallback,
@@ -245,6 +252,14 @@ async function renderWatchSelectionResult(
     );
     return;
   }
+  if (result.kind === 'limit-reached') {
+    await editWatchMessage(
+      ctx,
+      `You already have ${result.limit} active watches (maximum). Stop one in /watching before adding another.`,
+      [[{ text: 'View watches', callback_data: 'watch:show' }]],
+    );
+    return;
+  }
   if (result.kind === 'subscribed') {
     await renderWatchConfirmation(ctx, result.watch, false);
   }
@@ -270,6 +285,7 @@ export async function handleWatchStatus(
   ctx: Context,
   deps: EventActionDeps,
   refresh: boolean,
+  revision?: string,
 ): Promise<void> {
   if (ctx.chat?.type !== 'private') {
     await ctx.reply('Watch management is available in a private chat with me.');
@@ -280,15 +296,34 @@ export async function handleWatchStatus(
     await ctx.reply('Could not identify your account.');
     return;
   }
-  const status = refresh
-    ? await deps.watchManager.refreshStatus(userId)
-    : await deps.watchManager.getStatus(userId);
-  if (!status) {
+  const maxWatches = deps.watchManager.maxWatchesPerUser ?? MAX_WATCHES_PER_USER;
+
+  if (revision !== undefined) {
+    const status = refresh
+      ? await deps.watchManager.refreshStatus(userId, revision)
+      : await deps.watchManager.getStatus(userId, revision);
+    if (!status) {
+      await editWatchMessage(ctx, 'That watch is no longer active.', [
+        [{ text: 'View watches', callback_data: 'watch:show' }],
+      ]);
+      return;
+    }
+    const message = formatEventWatchStatus(status, { daysAhead: deps.daysAhead });
+    await editWatchMessage(ctx, message.body, message.buttons, true);
+    return;
+  }
+
+  const statuses = refresh
+    ? await deps.watchManager.refreshAllStatuses(userId)
+    : await deps.watchManager.listStatuses(userId);
+  if (statuses.length === 0) {
     const empty = formatNoEventWatch(deps.daysAhead);
     await editWatchMessage(ctx, empty.body, empty.buttons);
     return;
   }
-  const message = formatEventWatchStatus(status, { daysAhead: deps.daysAhead });
+  const message = statuses.length === 1 && statuses[0]
+    ? formatEventWatchStatus(statuses[0], { daysAhead: deps.daysAhead })
+    : formatEventWatchList(statuses, { daysAhead: deps.daysAhead, maxWatches });
   await editWatchMessage(ctx, message.body, message.buttons, true);
 }
 
@@ -309,7 +344,20 @@ export async function handleWatchStop(
   const result = await deps.watchManager.stop(userId, revision);
   switch (result.kind) {
     case 'stopped':
-      await editWatchMessage(ctx, '\uD83D\uDED1 Watch stopped.', []);
+      if (result.remaining > 0) {
+        await editWatchMessage(
+          ctx,
+          `\uD83D\uDED1 Watch stopped (${result.remaining} remaining).`,
+          [[{ text: 'View watches', callback_data: 'watch:show' }]],
+        );
+      } else {
+        await editWatchMessage(ctx, '\uD83D\uDED1 Watch stopped.', []);
+      }
+      return;
+    case 'multiple-active':
+      await editWatchMessage(ctx, 'Multiple active watches found. Use /watching to pick one to stop.', [
+        [{ text: 'View watches', callback_data: 'watch:show' }],
+      ]);
       return;
     case 'no-active-watch':
       await editWatchMessage(ctx, 'You are not watching anyone.', []);

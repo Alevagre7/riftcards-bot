@@ -3,9 +3,17 @@
 // live in card-adapter-shared.ts.
 
 import { z } from 'zod';
-import { ICardRepository, SearchCardsOptions, SearchCardsResult } from '../../core/ports/card-repository.js';
+import {
+  CardSourceHealth,
+  ICardRepository,
+  SearchCardsOptions,
+  SearchCardsResult,
+} from '../../core/ports/card-repository.js';
 import { Card } from '../../core/entities/card.js';
 import { Set } from '../../core/entities/set.js';
+import { ApiResponseError, ApiTimeoutError } from '../../core/errors/index.js';
+import { DomainError } from '../../core/errors/base-error.js';
+import { fetchWithRetry } from '../../utils/api-client.js';
 import {
   buildAdapterUrl,
   fetchAdapterJson,
@@ -83,6 +91,54 @@ const RiftapiSetSchema = z.object({
   published_on: z.string().optional().nullable(),
 });
 
+const RiftapiVariantsResponseSchema = z.object({
+  riftbound_id: z.string(),
+  set_id: z.string(),
+  collector_number: z.union([z.number(), z.string()]),
+  total: z.number().int().nonnegative(),
+  items: z.array(RiftapiCardSchema),
+});
+
+const RiftapiIndexResponseSchema = z.object({
+  total: z.number().int().nonnegative(),
+  type: z.string(),
+  values: z.array(z.union([z.string(), z.number()])),
+});
+
+const RiftapiHealthResponseSchema = z.object({
+  status: z.enum(['ok', 'degraded', 'error']),
+  degraded: z.boolean(),
+  snapshot: z.object({
+    published_at: z.string().nullable().optional(),
+    card_count: z.number().int().nonnegative().nullable().optional(),
+    build_id: z.string().nullable().optional(),
+  }).nullable(),
+  last_attempt: z.object({
+    attempted_at: z.string().nullable().optional(),
+    status: z.string().nullable().optional(),
+    error: z.string().nullable().optional(),
+  }).nullable(),
+  error: z.string().nullable().optional(),
+});
+
+function appendCardFilterParams(params: URLSearchParams, options: SearchCardsOptions): void {
+  if (options.setId) params.set('set_id', options.setId);
+  if (options.domain) params.set('domain', options.domain);
+  if (options.type) params.set('type', options.type);
+  if (options.rarity) params.set('rarity', options.rarity);
+  if (options.tag) params.set('tag', options.tag);
+  if (options.energy !== undefined) params.set('energy', String(options.energy));
+  if (options.might !== undefined) params.set('might', String(options.might));
+  if (options.power !== undefined) params.set('power', String(options.power));
+  if (options.alternateArt !== undefined) params.set('alternate_art', String(options.alternateArt));
+  if (options.overnumbered !== undefined) params.set('overnumbered', String(options.overnumbered));
+  if (options.signature !== undefined) params.set('signature', String(options.signature));
+  if (options.page) params.set('page', String(options.page));
+  if (options.limit) params.set('size', String(options.limit));
+  if (options.sort) params.set('sort', options.sort);
+  if (options.dir) params.set('dir', String(options.dir));
+}
+
 interface RiftapiAdapterOptions {
   baseUrl: string;
   timeoutMs: number;
@@ -90,18 +146,20 @@ interface RiftapiAdapterOptions {
 }
 
 export class RiftapiAdapter implements ICardRepository {
+  readonly supportsServerFilters = true;
+
   constructor(private options: RiftapiAdapterOptions) {}
 
   async searchCards(options: SearchCardsOptions): Promise<SearchCardsResult> {
     const params = new URLSearchParams();
-    params.set('query', options.query);
-    if (options.setId) params.set('set_id', options.setId);
-    if (options.page) params.set('page', String(options.page));
-    if (options.limit) params.set('size', String(options.limit));
-    if (options.sort) params.set('sort', options.sort);
-    if (options.dir) params.set('dir', String(options.dir));
+    const queryParts = [options.query.trim(), options.keyword?.trim() ?? ''].filter(Boolean);
+    const combinedQuery = queryParts.join(' ');
+    appendCardFilterParams(params, options);
 
-    const data = await this.fetchJson(buildAdapterUrl(this.options.baseUrl, '/cards/search', params));
+    const path = combinedQuery ? '/cards/search' : '/cards';
+    if (combinedQuery) params.set('query', combinedQuery);
+
+    const data = await this.fetchJson(buildAdapterUrl(this.options.baseUrl, path, params));
     if (!data) {
       return { cards: [], total: 0, page: options.page ?? 1, hasMore: false };
     }
@@ -197,6 +255,96 @@ export class RiftapiAdapter implements ICardRepository {
     if (!data) return null;
     const parsed = RiftapiCardSchema.safeParse(data);
     return parsed.success ? mapRiftapiCardToCard(parsed.data) : null;
+  }
+
+  async getUpdatedCards(
+    since: Date,
+    options?: { limit?: number; page?: number },
+  ): Promise<SearchCardsResult> {
+    const page = options?.page ?? 1;
+    const limit = options?.limit ?? 100;
+    const params = new URLSearchParams();
+    params.set('updated_since', since.toISOString());
+    params.set('page', String(page));
+    params.set('size', String(limit));
+
+    const data = await this.fetchJson(buildAdapterUrl(this.options.baseUrl, '/cards', params));
+    if (!data) {
+      return { cards: [], total: 0, page, hasMore: false };
+    }
+
+    const parsed = RiftapiSearchResponseSchema.parse(data);
+    return {
+      cards: parsed.items.map((c) => mapRiftapiCardToCard(c)),
+      total: parsed.total,
+      page: parsed.page,
+      hasMore: parsed.page < parsed.pages,
+    };
+  }
+
+  async getCardVariants(riftboundId: string): Promise<Card[]> {
+    const cleanId = riftboundId.toLowerCase().trim();
+    if (!cleanId) return [];
+
+    const data = await this.fetchJson(
+      buildAdapterUrl(this.options.baseUrl, `/cards/variants/${encodeURIComponent(cleanId)}`),
+    );
+    if (!data) return [];
+
+    const parsed = RiftapiVariantsResponseSchema.safeParse(data);
+    if (!parsed.success) return [];
+    return parsed.data.items.map((card) => mapRiftapiCardToCard(card));
+  }
+
+  async getKeywords(): Promise<string[]> {
+    const data = await this.fetchJson(buildAdapterUrl(this.options.baseUrl, '/index/keywords'));
+    if (!data) return [];
+    const parsed = RiftapiIndexResponseSchema.safeParse(data);
+    if (!parsed.success) return [];
+    return parsed.data.values.map((v) => String(v));
+  }
+
+  async getHealth(): Promise<CardSourceHealth | null> {
+    const url = buildAdapterUrl(this.options.baseUrl, '/health');
+    try {
+      const response = await fetchWithRetry(url, {
+        timeout: this.options.timeoutMs,
+        retries: 1,
+        headers: { Accept: 'application/json' },
+      });
+      if (response.status !== 200 && response.status !== 503) {
+        throw new ApiResponseError('Riftapi', response.status);
+      }
+      let json: unknown;
+      try {
+        json = await response.json();
+      } catch {
+        throw new ApiResponseError('Riftapi', 502, 'Invalid JSON response');
+      }
+      const parsed = RiftapiHealthResponseSchema.parse(json);
+      return {
+        status: parsed.status,
+        degraded: parsed.degraded,
+        snapshot: parsed.snapshot
+          ? {
+              publishedAt: parsed.snapshot.published_at ?? null,
+              cardCount: parsed.snapshot.card_count ?? null,
+              buildId: parsed.snapshot.build_id ?? null,
+            }
+          : null,
+        lastAttempt: parsed.last_attempt
+          ? {
+              attemptedAt: parsed.last_attempt.attempted_at ?? null,
+              status: parsed.last_attempt.status ?? null,
+              error: parsed.last_attempt.error ?? null,
+            }
+          : null,
+        ...(parsed.error !== undefined ? { error: parsed.error } : {}),
+      };
+    } catch (error) {
+      if (error instanceof DomainError) throw error;
+      throw new ApiTimeoutError('Riftapi');
+    }
   }
 
   private fetchJson(url: string): Promise<unknown> {

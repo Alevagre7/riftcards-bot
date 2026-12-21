@@ -38,9 +38,13 @@ export type EventWatchObservation =
 
 export interface IEventWatchRepository {
   list(): Promise<EventWatch[]>;
+  listByUser(telegramId: number): Promise<EventWatch[]>;
   get(telegramId: number): Promise<EventWatch | null>;
+  getByEvent(telegramId: number, eventId: EventId): Promise<EventWatch | null>;
+  getByRevision(telegramId: number, revision: string): Promise<EventWatch | null>;
   create(watch: EventWatchDraft): Promise<EventWatch | null>;
   replace(watch: EventWatchDraft, expectedRevision: string): Promise<EventWatch | null>;
+  updateDisplayUsername(telegramId: number, revision: string, displayUsername: string): Promise<boolean>;
   delete(telegramId: number): Promise<void>;
   deleteIfCurrent(telegramId: number, revision: string): Promise<boolean>;
   recordObservation(

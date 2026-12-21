@@ -1,6 +1,6 @@
 import { Context } from 'telegraf';
 import { ICardRepository } from '../../core/ports/card-repository.js';
-import { sendCardPreview } from '../utils/send-card-preview.js';
+import { resolveHasVariants, sendCardPreview } from '../utils/send-card-preview.js';
 
 interface RandomCommandDeps {
   cardRepository: ICardRepository;
@@ -17,6 +17,7 @@ export function createRandomCommand(deps: RandomCommandDeps) {
       return;
     }
 
-    await sendCardPreview(ctx, card);
+    const showVariants = await resolveHasVariants(deps.cardRepository, card);
+    await sendCardPreview(ctx, card, { showVariants });
   };
 }

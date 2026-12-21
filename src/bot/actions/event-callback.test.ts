@@ -130,10 +130,13 @@ function watchManager(): IEventWatchManager & { requestSubscription: ReturnType<
   return {
     list: vi.fn(),
     getStatus: vi.fn(),
+    listStatuses: vi.fn().mockResolvedValue([]),
     refreshStatus: vi.fn(),
+    refreshAllStatuses: vi.fn().mockResolvedValue([]),
     requestSubscription,
     replaceSubscription: vi.fn(),
     stop: vi.fn(),
+    stopAll: vi.fn().mockResolvedValue(0),
   };
 
 }

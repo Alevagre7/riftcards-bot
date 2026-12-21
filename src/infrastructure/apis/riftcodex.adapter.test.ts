@@ -86,4 +86,28 @@ describe('RiftcodexAdapter', () => {
     fetchSpy.mockResolvedValueOnce(new Response('error', { status: 500 }));
     await expect(adapter.getSets()).rejects.toBeInstanceOf(ApiResponseError);
   });
+
+  it('gracefully degrades unsupported riftapi features and scans sets for getUpdatedCards', async () => {
+    expect(adapter.supportsServerFilters).toBe(false);
+    expect(await adapter.getCardVariants('ogn-011')).toEqual([]);
+    expect(await adapter.getKeywords()).toEqual([]);
+    expect(await adapter.getHealth()).toBeNull();
+
+    const freshCard = {
+      ...wireCard,
+      metadata: { ...wireCard.metadata, updated_on: '2026-12-21T01:00:00Z' },
+    };
+    const oldCard = {
+      ...wireCard,
+      collector_number: 12,
+      metadata: { ...wireCard.metadata, updated_on: '2026-12-01T01:00:00Z' },
+    };
+    fetchSpy
+      .mockResolvedValueOnce(new Response(JSON.stringify({ items: [{ id: 's1', name: 'Origins', set_id: 'ogn' }] }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ items: [oldCard, freshCard], total: 2, page: 1, size: 100, pages: 1 }), { status: 200 }));
+
+    const result = await adapter.getUpdatedCards(new Date('2026-12-20T00:00:00Z'));
+    expect(result.cards).toHaveLength(1);
+    expect(result.cards[0]?.id).toBe('ogn-011/11');
+  });
 });

@@ -97,13 +97,17 @@ function encodeRoundId(roundId: RoundId | null | undefined): { value: string; ki
 
 export class SqliteEventWatchRepository implements IEventWatchRepository {
   private readonly listStmt: Database.Statement<[], EventWatchRow>;
+  private readonly listByUserStmt: Database.Statement<[number], EventWatchRow>;
   private readonly getStmt: Database.Statement<[number], EventWatchRow>;
+  private readonly getByEventStmt: Database.Statement<[number, string, string], EventWatchRow>;
+  private readonly getByRevisionStmt: Database.Statement<[number, string], EventWatchRow>;
   private readonly createStmt: Database.Statement<
     [number, string, string, string, string, string, string | null, string | null, string, string]
   >;
   private readonly replaceStmt: Database.Statement<
     [string, string, string, string, string, string | null, string | null, string, string, number, string]
   >;
+  private readonly updateDisplayUsernameStmt: Database.Statement<[string, number, string, string]>;
   private readonly deleteStmt: Database.Statement<[number]>;
   private readonly deleteIfCurrentStmt: Database.Statement<[number, string]>;
   private readonly recordSuccessStmt: Database.Statement<
@@ -117,8 +121,17 @@ export class SqliteEventWatchRepository implements IEventWatchRepository {
     this.listStmt = db.prepare(
       'SELECT * FROM user_event_watches ORDER BY updated_at DESC',
     );
+    this.listByUserStmt = db.prepare(
+      'SELECT * FROM user_event_watches WHERE telegram_id = ? ORDER BY updated_at DESC',
+    );
     this.getStmt = db.prepare(
-      'SELECT * FROM user_event_watches WHERE telegram_id = ?',
+      'SELECT * FROM user_event_watches WHERE telegram_id = ? ORDER BY updated_at DESC LIMIT 1',
+    );
+    this.getByEventStmt = db.prepare(
+      'SELECT * FROM user_event_watches WHERE telegram_id = ? AND event_id_kind = ? AND event_id = ?',
+    );
+    this.getByRevisionStmt = db.prepare(
+      'SELECT * FROM user_event_watches WHERE telegram_id = ? AND revision = ?',
     );
     this.createStmt = db.prepare(
       `INSERT OR IGNORE INTO user_event_watches
@@ -148,6 +161,11 @@ export class SqliteEventWatchRepository implements IEventWatchRepository {
            created_at = ?,
            updated_at = ?
        WHERE telegram_id = ? AND revision = ?`,
+    );
+    this.updateDisplayUsernameStmt = db.prepare(
+      `UPDATE user_event_watches
+       SET event_username = ?
+       WHERE telegram_id = ? AND revision = ? AND event_username != ?`,
     );
     this.deleteStmt = db.prepare(
       'DELETE FROM user_event_watches WHERE telegram_id = ?',
@@ -195,8 +213,23 @@ export class SqliteEventWatchRepository implements IEventWatchRepository {
     return this.listStmt.all().map(rowToWatch);
   }
 
+  async listByUser(telegramId: number): Promise<EventWatch[]> {
+    return this.listByUserStmt.all(telegramId).map(rowToWatch);
+  }
+
   async get(telegramId: number): Promise<EventWatch | null> {
     const row = this.getStmt.get(telegramId);
+    return row ? rowToWatch(row) : null;
+  }
+
+  async getByEvent(telegramId: number, eventId: EventId): Promise<EventWatch | null> {
+    const encoded = encodeEventId(eventId);
+    const row = this.getByEventStmt.get(telegramId, encoded.kind, encoded.value);
+    return row ? rowToWatch(row) : null;
+  }
+
+  async getByRevision(telegramId: number, revision: string): Promise<EventWatch | null> {
+    const row = this.getByRevisionStmt.get(telegramId, revision);
     return row ? rowToWatch(row) : null;
   }
 
@@ -216,7 +249,7 @@ export class SqliteEventWatchRepository implements IEventWatchRepository {
       watch.createdAt,
       watch.createdAt,
     );
-    return result.changes > 0 ? this.get(watch.telegramId) : null;
+    return result.changes > 0 ? this.getByRevision(watch.telegramId, revision) : null;
   }
 
   async replace(watch: EventWatchDraft, expectedRevision: string): Promise<EventWatch | null> {
@@ -236,7 +269,20 @@ export class SqliteEventWatchRepository implements IEventWatchRepository {
       watch.telegramId,
       expectedRevision,
     );
-    return result.changes > 0 ? this.get(watch.telegramId) : null;
+    return result.changes > 0 ? this.getByRevision(watch.telegramId, revision) : null;
+  }
+
+  async updateDisplayUsername(
+    telegramId: number,
+    revision: string,
+    displayUsername: string,
+  ): Promise<boolean> {
+    return this.updateDisplayUsernameStmt.run(
+      displayUsername,
+      telegramId,
+      revision,
+      displayUsername,
+    ).changes > 0;
   }
 
   async delete(telegramId: number): Promise<void> {

@@ -46,14 +46,15 @@ Hexagonal architecture (Ports & Adapters) ensures API providers can be swapped w
 
 | Command | Description |
 |---------|-------------|
-| `/card <name or ID>` | Look up a card by name or ID (e.g. `ogn-011` or `ogn-011/298`). Shows image + name + `Details` button; ambiguous names show clickable print choices. |
-| `/random` | Get a random card image + name + `Details` button. |
+| `/card <name or ID>` | Look up a card by name or ID (e.g. `ogn-011` or `ogn-011/298`). Shows image + name + `Details` (and `Variants` when multiple prints exist); ambiguous names show clickable print choices. |
+| `/search [filters] [query]` | Filtered card search (`domain:`, `type:`, `rarity:`, `energy:`, `might:`, `power:`, `tag:`, `keyword:`, `alt:`, `overnumbered:`, `signature:`) plus optional text query. Requires `CARD_SOURCE=riftapi`. |
+| `/random` | Get a random card image + name + `Details` (and `Variants` when available). |
 | `/sets` | List available card sets with card counts and release dates. |
 | `/events` | List upcoming Riftbound events near your saved location, with `/events set`, `/events radius <km>`, `/events clear`, detail, standings, rounds, `Set as my store`, and watch flows. |
-| `/watching` | See and manage your active event watch. |
+| `/watching` | See and manage your active event watches (up to 5 per user, including `/watching stop` and `/watching stop all`). |
 | `/mytable` | Look up your current Riot event pairing and manage your saved Riot player name and store. |
-| `/new` | Show cards updated during the current UTC day. |
-| `/admin` | List and stop active event watches for configured admins. |
+| `/new [N]` | Show cards updated during the current UTC day, or over the last `N` UTC days (`1–30`). Uses server-side `updated_since` on `riftapi`. |
+| `/admin` | Live `riftapi` + watcher health dashboard and active event watches with Stop buttons (admin only). |
 
 ### Inline Mode
 Type `@RiftCardsBot <card name>` in any chat to search cards inline. Selecting a result sends that exact print directly; cards without an image fall back to `/card <composite-id>`.
@@ -73,9 +74,13 @@ Type `@RiftCardsBot <card name>` in any chat to search cards inline. Selecting a
 **Used endpoints (RiftAPI):**
 | Endpoint | Use |
 |----------|-----|
-| `GET /cards/search?query=` | Search cards by fuzzy name |
+| `GET /cards` | List cards with composable filters (`updated_since`, `domain`, `type`, `rarity`, `energy`, `might`, `power`, `tag`, `alternate_art`, `overnumbered`, `signature`, `set_id`) |
+| `GET /cards/search?query=` | Full-text search cards with composable filters |
 | `GET /cards/riftbound/{id}` | Get all prints for a Riftbound ID (e.g. `ogn-011`) |
+| `GET /cards/variants/{riftbound_id}` | Get base, Alternate Art, and Overnumbered variants sharing set + collector number |
 | `GET /cards/random` | Get a random card |
+| `GET /index/keywords` | List indexed card keywords (used for `/search` zero-result hints) |
+| `GET /health` | Live snapshot and sync health status for `/admin` |
 
 **Fallback endpoints (Riftcodex):**
 | Endpoint | Use |

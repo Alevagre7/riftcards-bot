@@ -7,7 +7,7 @@
 
 import { Context } from 'telegraf';
 import { ICardRepository } from '../../core/ports/card-repository.js';
-import { reRenderAll } from '../commands/new.js';
+import { MAX_NEW_DAYS, reRenderAll } from '../commands/new.js';
 
 interface NewActionDeps {
   cardRepository: ICardRepository;
@@ -16,8 +16,23 @@ interface NewActionDeps {
 export function createNewActionHandler(deps: NewActionDeps) {
   return async (ctx: Context) => {
     const data = ctx.callbackQuery && 'data' in ctx.callbackQuery ? ctx.callbackQuery.data : undefined;
-    if (!data || data !== 'new:show-all') return;
+    if (!data) return;
+
+    let days: number | null = null;
+    if (data === 'new:show-all') {
+      days = 1;
+    } else {
+      const match = /^new:show-all:(\d+)$/.exec(data);
+      if (match) {
+        const parsed = Number(match[1]);
+        if (Number.isInteger(parsed) && parsed >= 1 && parsed <= MAX_NEW_DAYS) {
+          days = parsed;
+        }
+      }
+    }
+    if (days === null) return;
+
     await ctx.answerCbQuery();
-    await reRenderAll(ctx, deps.cardRepository);
+    await reRenderAll(ctx, deps.cardRepository, days);
   };
 }

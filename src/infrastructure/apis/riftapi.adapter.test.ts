@@ -238,4 +238,140 @@ describe('RiftapiAdapter', () => {
 
     await expect(adapter.getRandomCard()).rejects.toThrow();
   });
+
+  it('getUpdatedCards hits /cards?updated_since=... without unsupported sort', async () => {
+    fetchSpy.mockImplementationOnce(() =>
+      Promise.resolve(
+        new Response(JSON.stringify(searchEnvelope([wireCard])), { status: 200 }),
+      ),
+    );
+    const since = new Date('2026-12-20T00:00:00.000Z');
+    const result = await adapter.getUpdatedCards(since, { limit: 50, page: 1 });
+
+    expect(result.cards).toHaveLength(1);
+    const [calledUrl] = fetchSpy.mock.calls[0] as [string];
+    const u = new URL(calledUrl);
+    expect(u.pathname).toBe('/cards');
+    expect(u.searchParams.get('updated_since')).toBe('2026-12-20T00:00:00.000Z');
+    expect(u.searchParams.get('size')).toBe('50');
+    expect(u.searchParams.get('page')).toBe('1');
+    expect(u.searchParams.has('sort')).toBe(false);
+  });
+
+  it('getCardVariants hits /cards/variants/{riftbound_id} and maps items', async () => {
+    const alt = { ...wireCard, collector_number: '11a', metadata: { alternate_art: true } };
+    fetchSpy.mockImplementationOnce(() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            riftbound_id: 'ogn-011',
+            set_id: 'OGN',
+            collector_number: '11',
+            total: 2,
+            items: [wireCard, alt],
+          }),
+          { status: 200 },
+        ),
+      ),
+    );
+
+    const variants = await adapter.getCardVariants('OGN-011');
+    expect(variants).toHaveLength(2);
+    expect(variants[1]?.isAlternateArt).toBe(true);
+    const [calledUrl] = fetchSpy.mock.calls[0] as [string];
+    expect(new URL(calledUrl).pathname).toBe('/cards/variants/ogn-011');
+  });
+
+  it('searchCards uses /cards for filter-only queries and /cards/search when query or keyword is present', async () => {
+    fetchSpy.mockImplementationOnce(() =>
+      Promise.resolve(new Response(JSON.stringify(searchEnvelope([wireCard])), { status: 200 })),
+    );
+    await adapter.searchCards({
+      query: '',
+      domain: 'Fury',
+      type: 'Unit',
+      rarity: 'Common',
+      energy: 3,
+      might: 4,
+      power: 1,
+      tag: 'Dragon',
+      alternateArt: true,
+      overnumbered: false,
+      signature: true,
+    });
+    const filterUrl = new URL((fetchSpy.mock.calls[0] as [string])[0]);
+    expect(filterUrl.pathname).toBe('/cards');
+    expect(filterUrl.searchParams.get('domain')).toBe('Fury');
+    expect(filterUrl.searchParams.get('type')).toBe('Unit');
+    expect(filterUrl.searchParams.get('rarity')).toBe('Common');
+    expect(filterUrl.searchParams.get('energy')).toBe('3');
+    expect(filterUrl.searchParams.get('might')).toBe('4');
+    expect(filterUrl.searchParams.get('power')).toBe('1');
+    expect(filterUrl.searchParams.get('tag')).toBe('Dragon');
+    expect(filterUrl.searchParams.get('alternate_art')).toBe('true');
+    expect(filterUrl.searchParams.get('overnumbered')).toBe('false');
+    expect(filterUrl.searchParams.get('signature')).toBe('true');
+
+    fetchSpy.mockImplementationOnce(() =>
+      Promise.resolve(new Response(JSON.stringify(searchEnvelope([wireCard])), { status: 200 })),
+    );
+    await adapter.searchCards({ query: '', keyword: 'Accelerate', domain: 'Fury' });
+    const keywordUrl = new URL((fetchSpy.mock.calls[1] as [string])[0]);
+    expect(keywordUrl.pathname).toBe('/cards/search');
+    expect(keywordUrl.searchParams.get('query')).toBe('Accelerate');
+    expect(keywordUrl.searchParams.get('domain')).toBe('Fury');
+  });
+
+  it('getKeywords hits /index/keywords and returns string array', async () => {
+    fetchSpy.mockImplementationOnce(() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({ total: 2, type: 'keywords', values: ['Accelerate', 'Shield'] }),
+          { status: 200 },
+        ),
+      ),
+    );
+    expect(await adapter.getKeywords()).toEqual(['Accelerate', 'Shield']);
+    expect(new URL((fetchSpy.mock.calls[0] as [string])[0]).pathname).toBe('/index/keywords');
+  });
+
+  it('getHealth parses both 200 ok and 503 error payloads matching riftapi schema', async () => {
+    fetchSpy.mockImplementationOnce(() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            status: 'ok',
+            degraded: false,
+            snapshot: { published_at: '2026-12-21T00:00:00Z', card_count: 500, build_id: 'b1' },
+            last_attempt: { attempted_at: '2026-12-21T00:00:00Z', status: 'ok', error: null },
+          }),
+          { status: 200 },
+        ),
+      ),
+    );
+    const ok = await adapter.getHealth();
+    expect(ok).toEqual({
+      status: 'ok',
+      degraded: false,
+      snapshot: { publishedAt: '2026-12-21T00:00:00Z', cardCount: 500, buildId: 'b1' },
+      lastAttempt: { attemptedAt: '2026-12-21T00:00:00Z', status: 'ok', error: null },
+    });
+
+    fetchSpy.mockImplementationOnce(() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            status: 'error',
+            degraded: false,
+            snapshot: null,
+            last_attempt: { attempted_at: '2026-12-21T00:10:00Z', status: 'failed', error: 'timeout' },
+          }),
+          { status: 503 },
+        ),
+      ),
+    );
+    const err = await adapter.getHealth();
+    expect(err?.status).toBe('error');
+    expect(err?.lastAttempt?.error).toBe('timeout');
+  });
 });

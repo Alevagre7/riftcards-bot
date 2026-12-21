@@ -3,7 +3,12 @@
 // card-adapter-shared.ts.
 
 import { z } from 'zod';
-import { ICardRepository, SearchCardsOptions, SearchCardsResult } from '../../core/ports/card-repository.js';
+import {
+  CardSourceHealth,
+  ICardRepository,
+  SearchCardsOptions,
+  SearchCardsResult,
+} from '../../core/ports/card-repository.js';
 import { Card } from '../../core/entities/card.js';
 import { Set } from '../../core/entities/set.js';
 import {
@@ -98,6 +103,8 @@ interface RiftcodexAdapterOptions {
 }
 
 export class RiftcodexAdapter implements ICardRepository {
+  readonly supportsServerFilters = false;
+
   constructor(private options: RiftcodexAdapterOptions) {}
 
   async searchCards(options: SearchCardsOptions): Promise<SearchCardsResult> {
@@ -223,6 +230,63 @@ export class RiftcodexAdapter implements ICardRepository {
         if (name) return this.getCardByName(name);
       }
     }
+    return null;
+  }
+
+  async getUpdatedCards(
+    since: Date,
+    options?: { limit?: number; page?: number },
+  ): Promise<SearchCardsResult> {
+    const sinceMs = since.getTime();
+    const limit = options?.limit ?? 100;
+    const page = options?.page ?? 1;
+    const sets = await this.getSets();
+    const matched: Card[] = [];
+    const CONCURRENCY = 4;
+    const MAX_PAGES_PER_SET = 20;
+
+    for (let offset = 0; offset < sets.length; offset += CONCURRENCY) {
+      const batch = sets.slice(offset, offset + CONCURRENCY);
+      const batchResults = await Promise.all(
+        batch.map(async (set) => {
+          const found: Card[] = [];
+          let setPage = 1;
+          while (setPage <= MAX_PAGES_PER_SET) {
+            const result = await this.getCardsBySet(set.code, setPage, 100);
+            for (const card of result.cards) {
+              if (!card.updatedOn) continue;
+              const ts = Date.parse(card.updatedOn);
+              if (Number.isFinite(ts) && ts >= sinceMs) found.push(card);
+            }
+            if (!result.hasMore || result.cards.length === 0) break;
+            setPage += 1;
+          }
+          return found;
+        }),
+      );
+      for (const cards of batchResults) matched.push(...cards);
+    }
+
+    matched.sort((a, b) => (b.updatedOn ?? '').localeCompare(a.updatedOn ?? ''));
+    const start = (page - 1) * limit;
+    const slice = matched.slice(start, start + limit);
+    return {
+      cards: slice,
+      total: matched.length,
+      page,
+      hasMore: start + slice.length < matched.length,
+    };
+  }
+
+  async getCardVariants(_riftboundId: string): Promise<Card[]> {
+    return [];
+  }
+
+  async getKeywords(): Promise<string[]> {
+    return [];
+  }
+
+  async getHealth(): Promise<CardSourceHealth | null> {
     return null;
   }
 

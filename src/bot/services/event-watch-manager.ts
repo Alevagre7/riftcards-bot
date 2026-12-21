@@ -8,6 +8,8 @@ import {
 import { EventLocation, IEventRepository } from '../../core/ports/event-repository.js';
 import { findPairingForWatch, pairingToResult } from './event-watcher-diff.js';
 
+export const MAX_WATCHES_PER_USER = 5;
+
 export interface WatchTarget {
   readonly eventId: EventId;
   readonly eventName: string;
@@ -37,11 +39,13 @@ export type WatchSubscriptionResult =
   | { readonly kind: 'subscribed'; readonly watch: EventWatch; readonly replaced: boolean }
   | { readonly kind: 'already-watching'; readonly watch: EventWatch }
   | { readonly kind: 'needs-confirmation'; readonly current: EventWatch }
+  | { readonly kind: 'limit-reached'; readonly limit: number; readonly current: readonly EventWatch[] }
   | { readonly kind: 'unsupported'; readonly reason: string }
   | { readonly kind: 'stale' };
 
 export type WatchStopResult =
-  | { readonly kind: 'stopped' }
+  | { readonly kind: 'stopped'; readonly remaining: number }
+  | { readonly kind: 'multiple-active'; readonly watches: readonly EventWatch[] }
   | { readonly kind: 'no-active-watch' }
   | { readonly kind: 'stale' };
 
@@ -49,12 +53,16 @@ export interface EventWatchManagerDeps {
   readonly watchRepository: IEventWatchRepository;
   readonly eventRepository: IEventRepository;
   readonly defaultLocation: EventLocation;
+  readonly maxWatchesPerUser?: number;
   readonly onWatchChanged?: () => void;
 }
 
 export interface IEventWatchManager {
-  getStatus(userId: number): Promise<WatchStatus | null>;
-  refreshStatus(userId: number): Promise<WatchStatus | null>;
+  readonly maxWatchesPerUser?: number;
+  getStatus(userId: number, revision?: string): Promise<WatchStatus | null>;
+  listStatuses(userId: number): Promise<WatchStatus[]>;
+  refreshStatus(userId: number, revision?: string): Promise<WatchStatus | null>;
+  refreshAllStatuses(userId: number): Promise<WatchStatus[]>;
   requestSubscription(userId: number, target: WatchTarget): Promise<WatchSubscriptionResult>;
   replaceSubscription(
     userId: number,
@@ -62,6 +70,7 @@ export interface IEventWatchManager {
     expectedRevision: string,
   ): Promise<WatchSubscriptionResult>;
   stop(userId: number, expectedRevision?: string): Promise<WatchStopResult>;
+  stopAll(userId: number): Promise<number>;
   list(): Promise<EventWatch[]>;
 }
 
@@ -133,41 +142,69 @@ function draftFor(userId: number, target: WatchTarget): EventWatchDraft {
   };
 }
 
+function samePlayer(watch: EventWatch, target: WatchTarget): boolean {
+  if (watch.registrationId !== undefined && target.registrationId !== undefined) {
+    return String(watch.registrationId) === String(target.registrationId);
+  }
+  return watch.eventUsername === target.eventUsername;
+}
+
 export function createEventWatchManager(deps: EventWatchManagerDeps): IEventWatchManager {
+  const maxWatches = deps.maxWatchesPerUser ?? MAX_WATCHES_PER_USER;
+
   const wakeWatcher = (): void => {
     deps.onWatchChanged?.();
   };
 
+  async function refreshSingle(watch: EventWatch): Promise<WatchStatus> {
+    const status = baseStatus(watch);
+    try {
+      const detail = await deps.eventRepository.getEventDetail(
+        watch.eventId,
+        deps.defaultLocation,
+        { fresh: true },
+      );
+      if (!detail) {
+        return { ...status, kind: 'missing', refreshed: true, refreshError: true };
+      }
+      const live = liveStateFromDetail(detail, watch.eventUsername, watch.registrationId);
+      return {
+        ...status,
+        kind: refreshedStatusKind(watch, live),
+        live,
+        refreshed: true,
+      };
+    } catch {
+      return { ...status, refreshed: true, refreshError: true };
+    }
+  }
+
   return {
-    async getStatus(userId): Promise<WatchStatus | null> {
-      const watch = await deps.watchRepository.get(userId);
+    maxWatchesPerUser: maxWatches,
+
+    async getStatus(userId, revision): Promise<WatchStatus | null> {
+      const watch = revision !== undefined
+        ? await deps.watchRepository.getByRevision(userId, revision)
+        : await deps.watchRepository.get(userId);
       return watch ? baseStatus(watch) : null;
     },
 
-    async refreshStatus(userId): Promise<WatchStatus | null> {
-      const watch = await deps.watchRepository.get(userId);
-      if (!watch) return null;
+    async listStatuses(userId): Promise<WatchStatus[]> {
+      const watches = await deps.watchRepository.listByUser(userId);
+      return watches.map(baseStatus);
+    },
 
-      const status = baseStatus(watch);
-      try {
-        const detail = await deps.eventRepository.getEventDetail(
-          watch.eventId,
-          deps.defaultLocation,
-          { fresh: true },
-        );
-        if (!detail) {
-          return { ...status, kind: 'missing', refreshed: true, refreshError: true };
-        }
-        const live = liveStateFromDetail(detail, watch.eventUsername, watch.registrationId);
-        return {
-          ...status,
-          kind: refreshedStatusKind(watch, live),
-          live,
-          refreshed: true,
-        };
-      } catch {
-        return { ...status, refreshed: true, refreshError: true };
-      }
+    async refreshStatus(userId, revision): Promise<WatchStatus | null> {
+      const watch = revision !== undefined
+        ? await deps.watchRepository.getByRevision(userId, revision)
+        : await deps.watchRepository.get(userId);
+      if (!watch) return null;
+      return refreshSingle(watch);
+    },
+
+    async refreshAllStatuses(userId): Promise<WatchStatus[]> {
+      const watches = await deps.watchRepository.listByUser(userId);
+      return Promise.all(watches.map(refreshSingle));
     },
 
     async requestSubscription(userId, target): Promise<WatchSubscriptionResult> {
@@ -178,29 +215,24 @@ export function createEventWatchManager(deps: EventWatchManagerDeps): IEventWatc
         };
       }
 
-      const samePlayer = (watch: EventWatch): boolean => {
-        if (watch.registrationId !== undefined && target.registrationId !== undefined) {
-          return String(watch.registrationId) === String(target.registrationId);
+      const existing = await deps.watchRepository.listByUser(userId);
+      const sameEvent = existing.find((w) => w.eventId === target.eventId);
+      if (sameEvent) {
+        if (samePlayer(sameEvent, target)) {
+          return { kind: 'already-watching', watch: sameEvent };
         }
-        return watch.eventUsername === target.eventUsername;
-      };
+        return { kind: 'needs-confirmation', current: sameEvent };
+      }
 
-      const current = await deps.watchRepository.get(userId);
-      if (current) {
-        if (
-          current.eventId === target.eventId &&
-          samePlayer(current)
-        ) {
-          return { kind: 'already-watching', watch: current };
-        }
-        return { kind: 'needs-confirmation', current };
+      if (existing.length >= maxWatches) {
+        return { kind: 'limit-reached', limit: maxWatches, current: existing };
       }
 
       const created = await deps.watchRepository.create(draftFor(userId, target));
       if (!created) {
-        const raced = await deps.watchRepository.get(userId);
+        const raced = await deps.watchRepository.getByEvent(userId, target.eventId);
         if (!raced) return { kind: 'stale' };
-        if (raced.eventId === target.eventId && samePlayer(raced)) {
+        if (samePlayer(raced, target)) {
           return { kind: 'already-watching', watch: raced };
         }
         return { kind: 'needs-confirmation', current: raced };
@@ -220,13 +252,29 @@ export function createEventWatchManager(deps: EventWatchManagerDeps): IEventWatc
     },
 
     async stop(userId, expectedRevision): Promise<WatchStopResult> {
-      const current = await deps.watchRepository.get(userId);
-      if (!current) return { kind: 'no-active-watch' };
-      if (expectedRevision !== undefined && expectedRevision !== current.revision) {
-        return { kind: 'stale' };
+      if (expectedRevision !== undefined) {
+        const current = await deps.watchRepository.getByRevision(userId, expectedRevision);
+        if (!current) return { kind: 'stale' };
+        const deleted = await deps.watchRepository.deleteIfCurrent(userId, expectedRevision);
+        if (!deleted) return { kind: 'stale' };
+        const remaining = await deps.watchRepository.listByUser(userId);
+        return { kind: 'stopped', remaining: remaining.length };
       }
-      const deleted = await deps.watchRepository.deleteIfCurrent(userId, current.revision);
-      return deleted ? { kind: 'stopped' } : { kind: 'stale' };
+
+      const watches = await deps.watchRepository.listByUser(userId);
+      if (watches.length === 0) return { kind: 'no-active-watch' };
+      if (watches.length > 1) {
+        return { kind: 'multiple-active', watches };
+      }
+      const deleted = await deps.watchRepository.deleteIfCurrent(userId, watches[0]!.revision);
+      return deleted ? { kind: 'stopped', remaining: 0 } : { kind: 'stale' };
+    },
+
+    async stopAll(userId): Promise<number> {
+      const watches = await deps.watchRepository.listByUser(userId);
+      if (watches.length === 0) return 0;
+      await deps.watchRepository.delete(userId);
+      return watches.length;
     },
 
     list(): Promise<EventWatch[]> {
