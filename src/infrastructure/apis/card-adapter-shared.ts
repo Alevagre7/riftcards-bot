@@ -72,6 +72,7 @@ export interface CardWireData {
     alternate_art?: boolean | undefined;
     overnumbered?: boolean | undefined;
     signature?: boolean | undefined;
+    source?: string | null | undefined;
   } | null | undefined;
 }
 
@@ -124,6 +125,7 @@ export function mapWireCardToCard(
     if (api.metadata.alternate_art != null) result.isAlternateArt = api.metadata.alternate_art;
     if (api.metadata.overnumbered != null) result.isOvernumbered = api.metadata.overnumbered;
     if (api.metadata.signature != null) result.isSignature = api.metadata.signature;
+    if (api.metadata.source) result.source = api.metadata.source;
   }
 
   return result;

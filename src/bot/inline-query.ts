@@ -40,9 +40,18 @@ function rankByQuery(cards: Card[], query: string): Card[] {
   });
 }
 
+function isInlinePhotoEligible(imageUrl: string): boolean {
+  try {
+    const url = new URL(imageUrl);
+    return !url.pathname.toLowerCase().endsWith('.webp');
+  } catch {
+    return true;
+  }
+}
+
 function resultForCard(card: Card): InlineQueryResult {
   const label = formatVersionLabel(card);
-  if (card.imageUrl) {
+  if (card.imageUrl && isInlinePhotoEligible(card.imageUrl)) {
     const imageUrl = toTelegramCardImageUrl(card.imageUrl);
     return {
       type: 'photo',

@@ -63,6 +63,7 @@ const RiftapiCardSchema = z.object({
     alternate_art: z.boolean().optional(),
     overnumbered: z.boolean().optional(),
     signature: z.boolean().optional(),
+    source: z.string().optional().nullable(),
   }).optional().nullable(),
 }).passthrough().transform((card): RiftapiCard => card as RiftapiCard);
 

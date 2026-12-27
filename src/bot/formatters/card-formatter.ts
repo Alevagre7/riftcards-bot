@@ -39,5 +39,10 @@ export function formatCardDetails(card: Card): string {
     lines.push(`<i>Artist: ${escapeHtml(card.artist)}</i>`);
   }
 
+  if (card.source && card.source !== 'official') {
+    const sourceLabel = card.source === 'piltoverarchive' ? 'Piltover Archive' : card.source;
+    lines.push(`<i>Source: ${escapeHtml(sourceLabel)} (preliminary)</i>`);
+  }
+
   return lines.join('\n');
 }

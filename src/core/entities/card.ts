@@ -42,4 +42,5 @@ export interface Card {
   readonly isSignature?: boolean;
   readonly firstSeenOn?: string;
   readonly updatedOn?: string;
+  readonly source?: string;
 }

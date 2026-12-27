@@ -42,6 +42,26 @@ describe('card-adapter-shared', () => {
     expect(selectCardByCollectorNumber([base, alt], '999')).toBeNull();
   });
 
+  it('maps metadata.source when provided and omits it when absent', () => {
+    const official = mapWireCardToCard({
+      id: 'ogn-011',
+      riftbound_id: 'ogn-011',
+      name: 'Abandon',
+      collector_number: 11,
+      metadata: { clean_name: 'abandon' },
+    });
+    const overlay = mapWireCardToCard({
+      id: 'lgc-223',
+      riftbound_id: 'lgc-223',
+      name: 'Lux, Light of Demacia',
+      collector_number: 223,
+      metadata: { clean_name: 'lux light of demacia', source: 'piltoverarchive' },
+    });
+
+    expect(official.source).toBeUndefined();
+    expect(overlay.source).toBe('piltoverarchive');
+  });
+
   it('maps Set wire objects consistently', () => {
     expect(
       mapWireSetToSet({

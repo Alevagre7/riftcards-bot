@@ -117,6 +117,24 @@ describe('createInlineQueryHandler image payloads', () => {
     });
   });
 
+  it('falls back to article for .webp card images so inline photo batches stay valid', async () => {
+    const webpUrl = 'https://cdn.piltoverarchive.com/cards/OGN-007b.webp';
+    const { ctx, answerInlineQuery } = context('Fury Rune');
+    const handler = createInlineQueryHandler({
+      cardRepository: repository([card({
+        id: 'ogn-007b/7',
+        riftboundId: 'ogn-007b',
+        name: 'Fury Rune',
+        imageUrl: webpUrl,
+      })]),
+    });
+
+    await handler(ctx);
+
+    const [results] = answerInlineQuery.mock.calls[0]! as [Array<Record<string, unknown>>];
+    expect(results[0]).toMatchObject({ type: 'article', id: 'ogn-007b/7' });
+  });
+
   it('keeps the article fallback for a card without an image', async () => {
     const { ctx, answerInlineQuery } = context('Text-only card');
     const handler = createInlineQueryHandler({ cardRepository: repository([card({

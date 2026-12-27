@@ -54,4 +54,20 @@ describe('formatCardDetails', () => {
     const output = formatCardDetails(minimal);
     expect(output).toBe('<b>Basic Rune</b>\nOGN-1');
   });
+
+  it('appends a preliminary source line for supplemental overlay cards', () => {
+    const spoiler: Card = {
+      id: 'lgc-223/223',
+      riftboundId: 'lgc-223',
+      name: 'Lux, Light of Demacia',
+      setCode: 'lgc',
+      collectorNumber: '223',
+      type: 'Legend',
+      rarity: 'Rare',
+      keywords: [],
+      source: 'piltoverarchive',
+    };
+    const output = formatCardDetails(spoiler);
+    expect(output).toContain('<i>Source: Piltover Archive (preliminary)</i>');
+  });
 });
