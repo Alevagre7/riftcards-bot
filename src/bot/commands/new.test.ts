@@ -141,7 +141,7 @@ describe('new command card image payloads', () => {
     }));
     const { ctx, replyWithMediaGroup } = mediaContext();
 
-    await reRenderAll(ctx, repository(cards));
+    await reRenderAll(ctx, repository(cards), 1, new Date(), { interAlbumDelayMs: 0 });
 
     expect(replyWithMediaGroup).toHaveBeenCalledTimes(2);
     expect(replyWithMediaGroup.mock.calls[0]![0]).toHaveLength(10);
@@ -149,6 +149,57 @@ describe('new command card image payloads', () => {
     expect(replyWithMediaGroup.mock.calls.flatMap(([media]) => media).every(
       (item: { media: string }) => item.media === `${RIOT_VEN_URL}&fm=jpg&q=90&tg_media=jpeg-v2`,
     )).toBe(true);
+  });
+
+  it('retries sendMediaGroup on WEBPAGE_CURL_FAILED and falls back to individual photos when retry also fails', async () => {
+    const today = startOfUtcDay(new Date());
+    const cards = [
+      imageCard({
+        id: 'lgc-001/1',
+        name: 'Card A',
+        imageUrl: 'https://cdn.example/a.png',
+        firstSeenOn: new Date(today.getTime() + 2_000).toISOString(),
+      }),
+      imageCard({
+        id: 'lgc-002/2',
+        name: 'Card B',
+        imageUrl: 'https://cdn.example/b.png',
+        firstSeenOn: new Date(today.getTime() + 1_000).toISOString(),
+      }),
+    ];
+    const curlErr = Object.assign(new Error('400: Bad Request: failed to send message #2 with the error message "WEBPAGE_CURL_FAILED"'), {
+      response: { error_code: 400, description: 'Bad Request: failed to send message #2 with the error message "WEBPAGE_CURL_FAILED"' },
+    });
+    const replyWithMediaGroup = vi.fn().mockRejectedValue(curlErr);
+    const replyWithPhoto = vi.fn()
+      .mockResolvedValueOnce({}) // Card A succeeds by URL
+      .mockRejectedValueOnce(curlErr) // Card B fails by URL
+      .mockResolvedValueOnce({}); // Card B succeeds via uploaded buffer
+    const reply = vi.fn().mockResolvedValue({});
+    const fetchSpy = vi.fn().mockResolvedValue(new Response(new Uint8Array([1, 2, 3]), { status: 200 }));
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const ctx = {
+      sendChatAction: vi.fn().mockResolvedValue(true),
+      reply,
+      replyWithMediaGroup,
+      replyWithPhoto,
+    } as unknown as Context;
+
+    try {
+      await reRenderAll(ctx, repository(cards), 1, new Date(), {
+        interAlbumDelayMs: 0,
+        mediaRetryDelayMs: 0,
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    expect(replyWithMediaGroup).toHaveBeenCalledTimes(2);
+    expect(replyWithPhoto).toHaveBeenCalledTimes(3);
+    expect(replyWithPhoto).toHaveBeenNthCalledWith(1, 'https://cdn.example/a.png', { caption: 'Card A' });
+    expect(replyWithPhoto).toHaveBeenNthCalledWith(3, { source: Buffer.from([1, 2, 3]) }, { caption: 'Card B' });
+    expect(reply).not.toHaveBeenCalled();
   });
 
   it('parses /new <N> window arguments strictly (1-30)', () => {

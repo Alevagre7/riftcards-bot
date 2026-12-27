@@ -107,4 +107,33 @@ describe('sendCardPreview', () => {
       },
     });
   });
+
+  it('uploads downloaded bytes when Telegram returns WEBPAGE_CURL_FAILED for a card photo URL', async () => {
+    const curlErr = Object.assign(new Error('400: Bad Request: WEBPAGE_CURL_FAILED'), {
+      response: { error_code: 400, description: 'Bad Request: WEBPAGE_CURL_FAILED' },
+    });
+    const reply = vi.fn().mockResolvedValue(undefined);
+    const replyWithPhoto = vi.fn()
+      .mockRejectedValueOnce(curlErr)
+      .mockResolvedValueOnce(undefined);
+    const ctx = { reply, replyWithPhoto } as unknown as Context;
+    const fetchSpy = vi.fn().mockResolvedValue(new Response(new Uint8Array([9, 8, 7]), { status: 200 }));
+    vi.stubGlobal('fetch', fetchSpy);
+
+    try {
+      await sendCardPreview(ctx, card({ imageUrl: 'https://cdn.piltoverarchive.com/temporary/test.png' }));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    expect(replyWithPhoto).toHaveBeenCalledTimes(2);
+    expect(replyWithPhoto).toHaveBeenNthCalledWith(2, { source: Buffer.from([9, 8, 7]) }, {
+      caption: 'Shady Spectacles',
+      parse_mode: 'HTML',
+      reply_markup: {
+        inline_keyboard: [[{ text: 'Details', callback_data: 'card:details:ven-137/137' }]],
+      },
+    });
+    expect(reply).not.toHaveBeenCalled();
+  });
 });
