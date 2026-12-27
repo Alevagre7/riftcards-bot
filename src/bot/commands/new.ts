@@ -1,12 +1,13 @@
-// /new — the spoiled-cards command. Surfaces every Card whose
-// upstream `metadata.updated_on` falls in the selected UTC window:
+// /new — the spoiled-cards command. Surfaces every Card newly added
+// to the gallery in the selected UTC window:
 //   - /new       → today (UTC)
 //   - /new <N>   → last N UTC days (1–30, inclusive of today)
 //
-// Prefers server-side `cardRepository.getUpdatedCards(since, ...)`
-// (supported by riftapi via GET /cards?updated_since=...). Falls
-// back cleanly to a bounded Set scan when the repository does not
-// implement `getUpdatedCards`.
+// Prefers server-side `cardRepository.getNewCards(since, ...)`
+// (supported by riftapi via GET /cards?first_seen_since=..., tracking
+// true first-seen additions without resurfacing edited or transiently
+// dropped cards). Falls back cleanly to `getUpdatedCards` or a bounded
+// Set scan for legacy repositories.
 //
 // Presentation:
 //   - 0 cards:    empty-state message naming the 03:00 UTC sync.
@@ -54,40 +55,51 @@ export function parseNewDays(rawArgs: string): number | null {
   return parsed;
 }
 
+function cardSpoilerTimestamp(card: Card, requireFirstSeen = false): string | undefined {
+  return requireFirstSeen ? card.firstSeenOn : (card.firstSeenOn ?? card.updatedOn);
+}
+
 export function isToday(card: Card, todayUtcMidnight: Date): boolean {
-  if (!card.updatedOn) return false;
-  const updatedAt = Date.parse(card.updatedOn);
-  if (!Number.isFinite(updatedAt)) return false;
+  const ts = cardSpoilerTimestamp(card);
+  if (!ts) return false;
+  const parsedTs = Date.parse(ts);
+  if (!Number.isFinite(parsedTs)) return false;
 
   const nextUtcMidnight = new Date(todayUtcMidnight.getTime());
   nextUtcMidnight.setUTCDate(nextUtcMidnight.getUTCDate() + 1);
-  return updatedAt >= todayUtcMidnight.getTime() && updatedAt < nextUtcMidnight.getTime();
+  return parsedTs >= todayUtcMidnight.getTime() && parsedTs < nextUtcMidnight.getTime();
 }
 
-function isSince(card: Card, since: Date, endExclusive: Date): boolean {
-  if (!card.updatedOn) return false;
-  const updatedAt = Date.parse(card.updatedOn);
-  if (!Number.isFinite(updatedAt)) return false;
-  return updatedAt >= since.getTime() && updatedAt < endExclusive.getTime();
+function isSince(card: Card, since: Date, endExclusive: Date, requireFirstSeen = false): boolean {
+  const ts = cardSpoilerTimestamp(card, requireFirstSeen);
+  if (!ts) return false;
+  const parsedTs = Date.parse(ts);
+  if (!Number.isFinite(parsedTs)) return false;
+  return parsedTs >= since.getTime() && parsedTs < endExclusive.getTime();
 }
 
-async function fetchUpdatedViaServer(
-  cardRepository: ICardRepository,
+async function fetchViaServer(
+  fetcher: (since: Date, options?: { limit?: number; page?: number }) => Promise<{ cards: Card[]; hasMore: boolean }>,
   since: Date,
   endExclusive: Date,
+  requireFirstSeen: boolean,
 ): Promise<Card[]> {
   const matched: Card[] = [];
   for (let page = 1; page <= MAX_UPDATED_PAGES; page += 1) {
-    const result = await cardRepository.getUpdatedCards!(since, {
+    const result = await fetcher(since, {
       limit: UPDATED_PAGE_SIZE,
       page,
     });
     for (const c of result.cards) {
-      if (isSince(c, since, endExclusive)) matched.push(c);
+      if (isSince(c, since, endExclusive, requireFirstSeen)) matched.push(c);
     }
     if (!result.hasMore || result.cards.length === 0) break;
   }
-  matched.sort((a, b) => (b.updatedOn ?? '').localeCompare(a.updatedOn ?? ''));
+  matched.sort((a, b) =>
+    (cardSpoilerTimestamp(b, requireFirstSeen) ?? '').localeCompare(
+      cardSpoilerTimestamp(a, requireFirstSeen) ?? '',
+    ),
+  );
   return matched;
 }
 
@@ -120,8 +132,21 @@ async function fetchUpdatedInWindow(
   const since = windowStartUtc(now, days);
   const endExclusive = new Date(startOfUtcDay(now).getTime() + MS_PER_DAY);
 
+  if (cardRepository.getNewCards) {
+    return fetchViaServer(
+      (s, opts) => cardRepository.getNewCards!(s, opts),
+      since,
+      endExclusive,
+      true,
+    );
+  }
   if (cardRepository.getUpdatedCards) {
-    return fetchUpdatedViaServer(cardRepository, since, endExclusive);
+    return fetchViaServer(
+      (s, opts) => cardRepository.getUpdatedCards!(s, opts),
+      since,
+      endExclusive,
+      false,
+    );
   }
 
   const sets = await cardRepository.getSets();
@@ -133,7 +158,7 @@ async function fetchUpdatedInWindow(
     );
     for (const cards of batchResults) out.push(...cards);
   }
-  out.sort((a, b) => (b.updatedOn ?? '').localeCompare(a.updatedOn ?? ''));
+  out.sort((a, b) => (cardSpoilerTimestamp(b) ?? '').localeCompare(cardSpoilerTimestamp(a) ?? ''));
   return out;
 }
 

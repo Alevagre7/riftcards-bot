@@ -58,6 +58,7 @@ const RiftapiCardSchema = z.object({
   orientation: z.string().optional().nullable(),
   metadata: z.object({
     clean_name: z.string().optional(),
+    first_seen_on: z.string().optional().nullable(),
     updated_on: z.string().optional().nullable(),
     alternate_art: z.boolean().optional(),
     overnumbered: z.boolean().optional(),
@@ -257,14 +258,29 @@ export class RiftapiAdapter implements ICardRepository {
     return parsed.success ? mapRiftapiCardToCard(parsed.data) : null;
   }
 
+  async getNewCards(
+    since: Date,
+    options?: { limit?: number; page?: number },
+  ): Promise<SearchCardsResult> {
+    return this.getCardsSince('first_seen_since', since, options);
+  }
+
   async getUpdatedCards(
+    since: Date,
+    options?: { limit?: number; page?: number },
+  ): Promise<SearchCardsResult> {
+    return this.getCardsSince('updated_since', since, options);
+  }
+
+  private async getCardsSince(
+    paramName: 'first_seen_since' | 'updated_since',
     since: Date,
     options?: { limit?: number; page?: number },
   ): Promise<SearchCardsResult> {
     const page = options?.page ?? 1;
     const limit = options?.limit ?? 100;
     const params = new URLSearchParams();
-    params.set('updated_since', since.toISOString());
+    params.set(paramName, since.toISOString());
     params.set('page', String(page));
     params.set('size', String(limit));
 

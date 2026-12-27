@@ -67,6 +67,7 @@ export interface CardWireData {
   orientation?: string | null | undefined;
   metadata?: {
     clean_name?: string | undefined;
+    first_seen_on?: string | null | undefined;
     updated_on?: string | null | undefined;
     alternate_art?: boolean | undefined;
     overnumbered?: boolean | undefined;
@@ -118,6 +119,7 @@ export function mapWireCardToCard(
   if (api.media?.image_url != null) result.imageUrl = api.media.image_url;
   if (riftboundId) result.riftboundId = riftboundId;
   if (api.metadata) {
+    if (api.metadata.first_seen_on != null) result.firstSeenOn = api.metadata.first_seen_on;
     if (api.metadata.updated_on != null) result.updatedOn = api.metadata.updated_on;
     if (api.metadata.alternate_art != null) result.isAlternateArt = api.metadata.alternate_art;
     if (api.metadata.overnumbered != null) result.isOvernumbered = api.metadata.overnumbered;

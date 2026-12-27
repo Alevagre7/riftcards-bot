@@ -67,6 +67,10 @@ export interface ICardRepository {
   getSets(): Promise<Set[]>;
   getCardsBySet(setCode: string, page?: number, limit?: number): Promise<SearchCardsResult>;
   getRandomCard(): Promise<Card | null>;
+  getNewCards?(
+    since: Date,
+    options?: { limit?: number; page?: number },
+  ): Promise<SearchCardsResult>;
   getUpdatedCards?(
     since: Date,
     options?: { limit?: number; page?: number },

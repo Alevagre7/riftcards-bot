@@ -143,11 +143,16 @@ describe('mapRiftapiCardToCard', () => {
     expect(sig.isSignature).toBe(true);
   });
 
-  it('maps metadata.updated_on when present', () => {
+  it('maps metadata.first_seen_on and metadata.updated_on when present', () => {
     const card = mapRiftapiCardToCard({
       ...sampleWire,
-      metadata: { ...sampleWire.metadata!, updated_on: '2026-07-20T03:00:00Z' },
+      metadata: {
+        ...sampleWire.metadata!,
+        first_seen_on: '2026-07-19T03:00:00Z',
+        updated_on: '2026-07-20T03:00:00Z',
+      },
     });
+    expect(card.firstSeenOn).toBe('2026-07-19T03:00:00Z');
     expect(card.updatedOn).toBe('2026-07-20T03:00:00Z');
   });
 
@@ -156,6 +161,7 @@ describe('mapRiftapiCardToCard', () => {
     expect((card as { isAlternateArt?: boolean }).isAlternateArt).toBeUndefined();
     expect((card as { isOvernumbered?: boolean }).isOvernumbered).toBeUndefined();
     expect((card as { isSignature?: boolean }).isSignature).toBeUndefined();
+    expect((card as { firstSeenOn?: string }).firstSeenOn).toBeUndefined();
     expect((card as { updatedOn?: string }).updatedOn).toBeUndefined();
   });
 });

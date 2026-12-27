@@ -239,6 +239,30 @@ describe('RiftapiAdapter', () => {
     await expect(adapter.getRandomCard()).rejects.toThrow();
   });
 
+  it('getNewCards hits /cards?first_seen_since=... without unsupported sort', async () => {
+    const newWireCard = {
+      ...wireCard,
+      metadata: { ...wireCard.metadata, first_seen_on: '2026-12-27T02:00:01Z' },
+    };
+    fetchSpy.mockImplementationOnce(() =>
+      Promise.resolve(
+        new Response(JSON.stringify(searchEnvelope([newWireCard])), { status: 200 }),
+      ),
+    );
+    const since = new Date('2026-12-27T00:00:00.000Z');
+    const result = await adapter.getNewCards(since, { limit: 50, page: 1 });
+
+    expect(result.cards).toHaveLength(1);
+    expect(result.cards[0]?.firstSeenOn).toBe('2026-12-27T02:00:01Z');
+    const [calledUrl] = fetchSpy.mock.calls[0] as [string];
+    const u = new URL(calledUrl);
+    expect(u.pathname).toBe('/cards');
+    expect(u.searchParams.get('first_seen_since')).toBe('2026-12-27T00:00:00.000Z');
+    expect(u.searchParams.get('size')).toBe('50');
+    expect(u.searchParams.get('page')).toBe('1');
+    expect(u.searchParams.has('sort')).toBe(false);
+  });
+
   it('getUpdatedCards hits /cards?updated_since=... without unsupported sort', async () => {
     fetchSpy.mockImplementationOnce(() =>
       Promise.resolve(

@@ -196,4 +196,52 @@ describe('new command card image payloads', () => {
     await createNewCommand({ cardRepository: repo, now: () => fixedNow })(badCtx);
     expect(badCtx.reply).toHaveBeenCalledWith(expect.stringContaining('Usage: /new [days]'));
   });
+
+  it('prefers server-side getNewCards and ignores cards without firstSeenOn', async () => {
+    const fixedNow = new Date('2026-12-27T12:00:00.000Z');
+    const getNewCards = vi.fn().mockResolvedValue({
+      cards: [
+        imageCard({
+          id: 'new-001/1',
+          name: 'Fresh Spoiler',
+          imageUrl: 'https://example.test/fresh.png',
+          firstSeenOn: '2026-12-27T02:00:01Z',
+          updatedOn: '2026-12-27T02:00:01Z',
+        }),
+        imageCard({
+          id: 'old-001/1',
+          name: 'Edited Old Card',
+          imageUrl: 'https://example.test/edited.png',
+          updatedOn: '2026-12-27T11:00:00Z',
+        }),
+      ],
+      total: 2,
+      page: 1,
+      hasMore: false,
+    });
+    const getUpdatedCards = vi.fn();
+    const repo: ICardRepository = { ...repository([]), getNewCards, getUpdatedCards };
+    const replyWithMediaGroup = vi.fn().mockResolvedValue([]);
+    const ctx = {
+      message: { text: '/new' },
+      sendChatAction: vi.fn(),
+      reply: vi.fn(),
+      replyWithMediaGroup,
+    } as unknown as Context;
+
+    await createNewCommand({ cardRepository: repo, now: () => fixedNow })(ctx);
+
+    expect(getNewCards).toHaveBeenCalledWith(
+      new Date('2026-12-27T00:00:00.000Z'),
+      { limit: 100, page: 1 },
+    );
+    expect(getUpdatedCards).not.toHaveBeenCalled();
+    expect(replyWithMediaGroup).toHaveBeenCalledWith([
+      {
+        type: 'photo',
+        media: 'https://example.test/fresh.png',
+        caption: 'Fresh Spoiler',
+      },
+    ]);
+  });
 });

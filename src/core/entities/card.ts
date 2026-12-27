@@ -35,9 +35,11 @@ export interface Card {
   readonly riftboundId?: string;
   // Print-level metadata. See CONTEXT.md (Signature, Spoiler) and
   // ADR-0006 for the persistence model. The first three distinguish
-  // prints; updatedOn drives the /new command.
+  // prints; firstSeenOn (falling back to updatedOn on legacy sources)
+  // drives the /new command.
   readonly isAlternateArt?: boolean;
   readonly isOvernumbered?: boolean;
   readonly isSignature?: boolean;
+  readonly firstSeenOn?: string;
   readonly updatedOn?: string;
 }

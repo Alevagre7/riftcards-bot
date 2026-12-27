@@ -53,7 +53,7 @@ Hexagonal architecture (Ports & Adapters) ensures API providers can be swapped w
 | `/events` | List upcoming Riftbound events near your saved location, with `/events set`, `/events radius <km>`, `/events clear`, detail, standings, rounds, `Set as my store`, and watch flows. |
 | `/watching` | See and manage your active event watches (up to 5 per user, including `/watching stop` and `/watching stop all`). |
 | `/mytable` | Look up your current Riot event pairing and manage your saved Riot player name and store. |
-| `/new [N]` | Show cards updated during the current UTC day, or over the last `N` UTC days (`1–30`). Uses server-side `updated_since` on `riftapi`. |
+| `/new [N]` | Show cards first added to the gallery during the current UTC day, or over the last `N` UTC days (`1–30`). Uses server-side `first_seen_since` on `riftapi`. |
 | `/admin` | Live `riftapi` + watcher health dashboard and active event watches with Stop buttons (admin only). |
 
 ### Inline Mode

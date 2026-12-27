@@ -64,12 +64,11 @@ it has an alternate art or overnumbered print. Mapped to
 version" (it isn't a version of a card; it is what the card *is*).
 
 **Spoiler**:
-A Card whose upstream `metadata.updated_on` falls within the current UTC
-calendar day. This is the bot's best-effort approximation of "spoiled
-today" given that the wire format carries no dedicated spoiler flag.
-Mapped to `Card.updatedOn` from `metadata.updated_on`. Used by the
-`/new` command. *Avoid*: "new card" (a new Card is a Card whose
-`riftbound_id` has not been seen before — different concept).
+A Card whose `metadata.first_seen_on` (on `riftapi`, falling back to
+`metadata.updated_on` on legacy sources) falls within the selected UTC
+window. Mapped to `Card.firstSeenOn` / `Card.updatedOn`. Used by the
+`/new` command so edits or transient upstream disappearances of older
+cards do not resurface them as newly spoiled.
 
 **TelegramUser**:
 The person interacting with the bot. Identified by the stable numeric
